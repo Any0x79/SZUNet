@@ -2,7 +2,7 @@
 /out/
 CMakeUserPresets.json
 *.ini
-!/config.example.ini
+!/config.ini
 *.log
 *.secret
 *.password

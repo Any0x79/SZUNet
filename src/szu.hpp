@@ -25,7 +25,10 @@ struct Config {
     int probe_status = 200;
     std::string probe_body = "Microsoft Connect Test";
 };
-Config read_config(const std::filesystem::path&);
+std::vector<Config> read_config(const std::filesystem::path&,
+                                std::optional<Profile> profile_override = {},
+                                std::optional<Seconds> interval_override = {});
+Seconds parse_interval(const std::string&);
 const char* profile_name(Profile);
 bool ipv4(const std::string&);
 bool private_ipv4(const std::string&);
@@ -81,12 +84,14 @@ Params srun_login_params(const Config&, const std::string& password,
 enum class State {
     online, recovered, no_network, offline, probe_unavailable, http_disabled, missing_password,
     portal_unavailable, tls_error, invalid_protocol, auth_rejected, auth_paused,
-    accepted_no_internet, stopped
+    portal_accepted, accepted_no_internet, stopped
 };
 const char* state_message(State);
 struct Result {
     State state;
-    bool success() const { return state == State::online || state == State::recovered; }
+    bool success() const {
+        return state == State::online || state == State::recovered || state == State::portal_accepted;
+    }
 };
 class Monitor {
 public:
@@ -94,8 +99,10 @@ public:
     using Password = std::function<std::optional<std::string>()>;
     Monitor(Config, Http&, SelectNetwork, Password, Pause);
     Result cycle(bool check_only);
+    Result authenticate(const Network&);
     Seconds next_delay(Result);
 private:
+    State login(const Network&);
     Config cfg_;
     Http& http_;
     SelectNetwork select_;

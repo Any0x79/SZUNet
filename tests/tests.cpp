@@ -104,11 +104,13 @@ void config() {
         stream << content;
         check(stream.good(), "could not write temporary INI");
     };
-    const std::string valid = "\xef\xbb\xbf; fixture\r\n[general]\r\nprofile=dorm\r\ninterval_seconds=42\r\n"
+    const std::string valid = "\xef\xbb\xbf; fixture\r\n[general]\r\nprofile=dorm\r\ninterval_seconds=5\r\n"
         "[dorm]\r\nusername=test@operator\r\ninterface=campus-test\r\ngateway_ipv4=10.20.30.1\r\n";
     write(valid);
-    const auto c = read_config(ini);
-    check(c.profile == Profile::dorm && c.interval == Seconds{42} && !c.allow_http &&
+    const auto single = read_config(ini);
+    check(single.size() == 1, "single-profile INI selected more than one profile");
+    const auto& c = single.front();
+    check(c.profile == Profile::dorm && c.interval == Seconds{5} && !c.allow_http &&
           c.username == "test@operator" && c.gateway == "10.20.30.1", "INI defaults or UTF-8 BOM/CRLF");
     for (const auto suffix : {"allow_insecure_http=yes", "portal_url=http://8.8.8.8/login",
                                "portal_url=https://user@localhost/login", "portal_url=http://10.0.0.2/login?",
@@ -118,9 +120,22 @@ void config() {
         try { (void)read_config(ini); } catch (const std::runtime_error&) { rejected = true; }
         check(rejected, "invalid INI not rejected");
     }
-    write(valid + "allow_insecure_http=true\n[probe]\nurl=https://probe.example.test/204\nexpected_status=204\nexpected_body=\n");
-    const auto custom = read_config(ini);
+    write(valid + "password=\nallow_insecure_http=true\n[probe]\nurl=https://probe.example.test/204\n"
+                  "expected_status=204\nexpected_body=\n");
+    const auto custom = read_config(ini).front();
     check(custom.allow_http && custom.probe_status == 204 && custom.probe_body.empty(), "custom probe/HTTP opt-in");
+
+    write("[general]\nprofile=auto\n[teaching]\nusername=teacher-test\ninterface=teaching-test\n"
+          "gateway_ipv4=10.11.12.1\n[dorm]\nusername=dorm-test\ninterface=dorm-test\ngateway_ipv4=10.21.22.1\n");
+    const auto both = read_config(ini);
+    check(both.size() == 2 && both[0].profile == Profile::teaching && both[1].profile == Profile::dorm &&
+          both[0].username == "teacher-test" && both[1].username == "dorm-test" &&
+          both[0].interface_id == "teaching-test" && both[1].interface_id == "dorm-test" &&
+          both[0].gateway == "10.11.12.1" && both[1].gateway == "10.21.22.1" &&
+          both[0].interval == Seconds{180} && both[1].interval == Seconds{180}, "automatic profile configuration");
+    const auto overridden = read_config(ini, {}, parse_interval("7"));
+    check(overridden.size() == 2 && overridden[0].interval == Seconds{7} && overridden[1].interval == Seconds{7},
+          "interval override must apply to both profiles");
 }
 void protocol() {
     Config c;
@@ -216,6 +231,28 @@ void dorm() {
     f.state(m, State::auth_paused);
     check(f.password_reads == 3, "explicit rejection must pause later submissions");
 }
+
+void direct_authentication() {
+    Fixture teaching(Profile::teaching);
+    teaching.connected = false;
+    teaching.http.script = {{challenge, challenge_ok}, {login, signed_in}};
+    const auto teaching_result = teaching.monitor().authenticate(campus);
+    check(teaching_result.state == State::portal_accepted && teaching_result.success() &&
+          teaching.http.script.empty() && teaching.waits.empty() && teaching.password_reads == 1,
+          "direct SRun must use only challenge and login on the supplied interface");
+
+    Fixture dorm(Profile::dorm);
+    check(dorm.monitor().authenticate(campus).state == State::http_disabled && dorm.password_reads == 0,
+          "direct ePortal must still enforce HTTP opt-in");
+    dorm.c.allow_http = true;
+    dorm.connected = false;
+    dorm.http.script = {{dorm.c.dorm_portal, {200, "{\"result\":1}", {}}}};
+    const auto dorm_result = dorm.monitor().authenticate(campus);
+    check(dorm_result.state == State::portal_accepted && dorm_result.success() && dorm.http.script.empty() &&
+          dorm.waits.empty() && dorm.http.dialled == 0 && dorm.password_reads == 1,
+          "direct ePortal must send only the login on the supplied interface");
+}
+
 void scheduling() {
     Fixture f(Profile::dorm);
     auto m = f.monitor();
@@ -273,6 +310,7 @@ int main() {
         protocol();
         teaching();
         dorm();
+        direct_authentication();
         scheduling();
 #ifndef _WIN32
         linux_password();

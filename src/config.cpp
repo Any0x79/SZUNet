@@ -87,9 +87,14 @@ bool same_portal(const std::string& location, const std::string& portal) {
            (found->path == want->path || found->path.rfind("/eportal/", 0) == 0);
 }
 
-Config read_config(const std::filesystem::path& path) {
+Seconds parse_interval(const std::string& value) {
+    return Seconds(number(value, 5, 86400, "interval_seconds (expected 5-86400 seconds)"));
+}
+
+std::vector<Config> read_config(const std::filesystem::path& path, std::optional<Profile> profile_override,
+                                std::optional<Seconds> interval_override) {
     std::ifstream file(path, std::ios::binary);
-    if (!file) throw std::runtime_error("Cannot open INI; copy config.example.ini and edit it");
+    if (!file) throw std::runtime_error("Cannot open config.ini. Run from its directory or use --config PATH.");
     constexpr std::size_t max_ini = 64 * 1024;
     std::string data(max_ini + 1, '\0');
     file.read(data.data(), static_cast<std::streamsize>(data.size()));
@@ -102,8 +107,8 @@ Config read_config(const std::filesystem::path& path) {
     std::map<std::pair<std::string, std::string>, std::string> values;
     const std::map<std::string, std::vector<std::string>> allowed{
         {"general", {"profile", "interval_seconds"}},
-        {"teaching", {"username", "interface", "gateway_ipv4", "ac_id"}},
-        {"dorm", {"username", "interface", "gateway_ipv4", "portal_url", "allow_insecure_http"}},
+        {"teaching", {"username", "password", "interface", "gateway_ipv4", "ac_id"}},
+        {"dorm", {"username", "password", "interface", "gateway_ipv4", "portal_url", "allow_insecure_http"}},
         {"probe", {"url", "expected_status", "expected_body"}}};
     std::string group;
     std::size_t line_no = 0;
@@ -130,17 +135,10 @@ Config read_config(const std::filesystem::path& path) {
     };
     Config c;
     auto profile = get("general", "profile", "teaching");
-    if (profile == "dorm") c.profile = Profile::dorm;
-    else if (profile != "teaching") throw std::runtime_error("profile must be teaching or dorm");
-    c.interval = Seconds(number(get("general", "interval_seconds", "180"), 10, 86400, "interval_seconds"));
-    c.username = get(profile, "username");
-    c.interface_id = get(profile, "interface");
-    c.gateway = get(profile, "gateway_ipv4");
-    if (c.username.empty() || c.username.size() > 253 ||
-        std::any_of(c.username.begin(), c.username.end(), [](unsigned char x) { return x < 32 || x == 127; }))
-        throw std::runtime_error("Set username in the selected profile");
-    if (c.interface_id.empty() || !ipv4(c.gateway) || c.gateway == "0.0.0.0")
-        throw std::runtime_error("Set interface and gateway_ipv4 from --list-networks");
+    if (profile != "teaching" && profile != "dorm" && profile != "auto")
+        throw std::runtime_error("profile must be auto, teaching, or dorm");
+    if (profile_override) profile = profile_name(*profile_override);
+    c.interval = interval_override ? *interval_override : parse_interval(get("general", "interval_seconds", "180"));
 
     c.ac_id = std::to_string(number(get("teaching", "ac_id", c.ac_id), 1, 65535, "ac_id"));
     c.dorm_portal = get("dorm", "portal_url", c.dorm_portal);
@@ -155,6 +153,24 @@ Config read_config(const std::filesystem::path& path) {
     if (!parse_url(c.probe_url)) throw std::runtime_error("Invalid probe URL");
     c.probe_status = number(get("probe", "expected_status", "200"), 200, 299, "expected_status");
     c.probe_body = get("probe", "expected_body", c.probe_body);
-    return c;
+
+    std::vector<Config> profiles;
+    for (auto candidate : {Profile::teaching, Profile::dorm}) {
+        const std::string section = profile_name(candidate);
+        if (!get(section, "password").empty())
+            throw std::runtime_error("Leave password empty in [" + section + "] and use --set-password.");
+        if (profile != "auto" && profile != section) continue;
+        c.profile = candidate;
+        c.username = get(section, "username");
+        c.interface_id = get(section, "interface");
+        c.gateway = get(section, "gateway_ipv4");
+        if (c.username.empty() || c.username.size() > 253 ||
+            std::any_of(c.username.begin(), c.username.end(), [](unsigned char x) { return x < 32 || x == 127; }))
+            throw std::runtime_error("Set username in [" + section + "]");
+        if (c.interface_id.empty() || !ipv4(c.gateway) || c.gateway == "0.0.0.0")
+            throw std::runtime_error("Set interface and gateway_ipv4 in [" + section + "] from --list-networks");
+        profiles.push_back(c);
+    }
+    return profiles;
 }
 } // namespace szu

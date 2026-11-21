@@ -207,7 +207,7 @@ State login_srun(const Config& cfg, Http& http, const Network& net, const std::s
     error = lower(field(*data, "error"));
     const auto result = lower(field(*data, "res"));
     if (error == "ok" || result == "ok" || one((*data)["st"]) || error == "ip_already_online_error")
-        return State::accepted_no_internet;
+        return State::portal_accepted;
     return State::invalid_protocol;
 }
 State login_dorm(const Config& cfg, Http& http, const Network& net, const std::string& password) {
@@ -222,8 +222,16 @@ State login_dorm(const Config& cfg, Http& http, const Network& net, const std::s
     const auto msg = lower(field(*data, "msg"));
     if (one((*data)["result"]) || msg == "success" || msg == "认证成功" || msg == "登录成功" ||
         msg == "您已登录" || msg == "already online")
-        return State::accepted_no_internet;
+        return State::portal_accepted;
     return State::invalid_protocol;
+}
+std::optional<State> dorm_portal_error(const Config& cfg) {
+    const auto portal = parse_url(cfg.dorm_portal);
+    if (!portal || portal->had_query || portal->path == "/" ||
+        (portal->scheme == "http" && !private_ipv4(portal->host)))
+        return State::invalid_protocol;
+    if (portal->scheme == "http" && !cfg.allow_http) return State::http_disabled;
+    return std::nullopt;
 }
 bool special_probe_error(TransportError e) {
     return e == TransportError::tls || e == TransportError::blocked || e == TransportError::cancelled;
@@ -285,6 +293,7 @@ const char* state_message(State state) {
     case State::invalid_protocol: return "Campus portal returned an unexpected response.";
     case State::auth_rejected: return "Campus portal rejected the credentials; automatic login paused. Fix credentials and restart.";
     case State::auth_paused: return "Automatic login remains paused for rejected credentials.";
+    case State::portal_accepted: return "Campus portal accepted the authentication request.";
     case State::accepted_no_internet: return "Portal accepted login, but Internet access has not recovered.";
     case State::stopped: return "Stopped.";
     }
@@ -292,6 +301,25 @@ const char* state_message(State state) {
 }
 Monitor::Monitor(Config c, Http& http, SelectNetwork select, Password password, Pause pause)
     : cfg_(std::move(c)), http_(http), select_(std::move(select)), password_(std::move(password)), pause_(std::move(pause)) {}
+State Monitor::login(const Network& net) {
+    if (rejected_) return State::auth_paused;
+    auto pass = password_();
+    if (!pass) return State::missing_password;
+    CleanString clean_pass{*pass};
+    const auto result = cfg_.profile == Profile::teaching
+        ? login_srun(cfg_, http_, net, *pass)
+        : login_dorm(cfg_, http_, net, *pass);
+    if (result == State::auth_rejected) rejected_ = true;
+    return result;
+}
+
+Result Monitor::authenticate(const Network& net) {
+    if (cfg_.profile == Profile::dorm) {
+        if (const auto error = dorm_portal_error(cfg_)) return {*error};
+    }
+    return {login(net)};
+}
+
 Result Monitor::cycle(bool check_only) {
     const auto net = select_();
     if (!net) return {State::no_network};
@@ -309,10 +337,7 @@ Result Monitor::cycle(bool check_only) {
         if (probe.online) return {State::online};
         if (special_probe_error(probe.error)) return {reply_error({0, {}, {}, probe.error})};
         if (check_only) return {State::offline};
-        const auto portal = parse_url(cfg_.dorm_portal);
-        if (!portal || portal->had_query || (portal->scheme == "http" && !private_ipv4(portal->host)))
-            return {State::invalid_protocol};
-        if (portal->scheme == "http" && !cfg_.allow_http) return {State::http_disabled};
+        if (const auto error = dorm_portal_error(cfg_)) return {*error};
         if (!probe.captive) {
             if (!pause_(Seconds{2})) return {State::stopped};
             probe = check_probe(cfg_, http_, *net);
@@ -321,18 +346,8 @@ Result Monitor::cycle(bool check_only) {
         }
         if (!probe.captive && !http_.reachable(*net, cfg_.dorm_portal)) return {State::portal_unavailable};
     }
-    if (rejected_) return {State::auth_paused};
-    State result = State::missing_password;
-    {
-        auto pass = password_();
-        if (!pass) return {State::missing_password};
-        CleanString clean_pass{*pass};
-        result = cfg_.profile == Profile::teaching
-            ? login_srun(cfg_, http_, *net, *pass)
-            : login_dorm(cfg_, http_, *net, *pass);
-    }
-    if (result == State::auth_rejected) rejected_ = true;
-    if (result != State::accepted_no_internet) return {result};
+    const auto result = login(*net);
+    if (result != State::portal_accepted) return {result};
     for (auto wait : {2, 4, 8}) {
         if (!pause_(Seconds{wait})) return {State::stopped};
         if (cfg_.profile == Profile::teaching) {
@@ -349,7 +364,7 @@ Result Monitor::cycle(bool check_only) {
 }
 Seconds Monitor::next_delay(Result r) {
     switch (r.state) {
-    case State::online: case State::recovered: case State::http_disabled:
+    case State::online: case State::recovered: case State::portal_accepted: case State::http_disabled:
     case State::auth_rejected: case State::auth_paused: case State::missing_password:
         retries_ = 0;
         return cfg_.interval;
