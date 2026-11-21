@@ -1,0 +1,11 @@
+/build*/
+/out/
+CMakeUserPresets.json
+*.ini
+!/config.example.ini
+*.log
+*.secret
+*.password
+.env*
+.vscode/
+.idea/

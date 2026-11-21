@@ -1,0 +1,11 @@
+set(ini "${WORK_DIR}/test-off-campus.ini")
+file(WRITE "${ini}" "[general]\nprofile=dorm\n[dorm]\nusername=fictional-test-user\ninterface=not-a-real-interface\ngateway_ipv4=192.0.2.1\nallow_insecure_http=true\n")
+foreach(mode IN ITEMS --once --check)
+  execute_process(COMMAND "${PROGRAM}" --config "${ini}" "${mode}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE err TIMEOUT 10)
+  if(NOT status STREQUAL "1" OR NOT output MATCHES "Expected IPv4 interface and gateway are not connected" OR NOT err STREQUAL "")
+    file(REMOVE "${ini}")
+    message(FATAL_ERROR "Unexpected ${mode} result: exit=${status} stdout=${output} stderr=${err}")
+  endif()
+endforeach()
+file(REMOVE "${ini}")

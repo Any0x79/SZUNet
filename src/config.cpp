@@ -1,0 +1,160 @@
+#include "szu.hpp"
+
+#include <curl/curl.h>
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <string_view>
+
+namespace szu {
+namespace {
+std::string trim(const std::string& s) {
+    auto start = s.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return {};
+    return s.substr(start, s.find_last_not_of(" \t\r\n") - start + 1);
+}
+int number(const std::string& s, int low, int high, const char* field) {
+    int value = 0;
+    auto end = s.data() + s.size();
+    auto result = std::from_chars(s.data(), end, value);
+    if (result.ec != std::errc{} || result.ptr != end || value < low || value > high)
+        throw std::runtime_error(std::string("Invalid ") + field);
+    return value;
+}
+std::optional<std::array<int, 4>> octets(std::string_view ip) {
+    std::array<int, 4> out{};
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        auto dot = ip.find('.');
+        if ((dot == std::string_view::npos) != (i == 3)) return std::nullopt;
+        auto field = ip.substr(0, dot);
+        if (field.empty() || field.size() > 3 || (field.size() > 1 && field[0] == '0')) return std::nullopt;
+        auto end = field.data() + field.size();
+        auto p = std::from_chars(field.data(), end, out[i]);
+        if (p.ec != std::errc{} || p.ptr != end || out[i] < 0 || out[i] > 255 ||
+            field.front() < '0' || field.front() > '9') return std::nullopt;
+        if (i != 3) ip.remove_prefix(dot + 1);
+    }
+    return out;
+}
+std::string url_field(CURLU* handle, CURLUPart part, unsigned flags = 0) {
+    char* data = nullptr;
+    if (curl_url_get(handle, part, &data, flags) != CURLUE_OK) return {};
+    std::unique_ptr<char, decltype(&curl_free)> guard(data, curl_free);
+    return data;
+}
+}
+
+const char* profile_name(Profile p) { return p == Profile::teaching ? "teaching" : "dorm"; }
+bool ipv4(const std::string& ip) { return octets(ip).has_value(); }
+bool private_ipv4(const std::string& ip) {
+    auto o = octets(ip);
+    return o && ((*o)[0] == 10 || ((*o)[0] == 172 && (*o)[1] >= 16 && (*o)[1] <= 31) ||
+                 ((*o)[0] == 192 && (*o)[1] == 168));
+}
+
+std::optional<Url> parse_url(const std::string& input) {
+    if (input.size() > 2048 || std::any_of(input.begin(), input.end(),
+        [](unsigned char c) { return c <= 32 || c >= 127 || c == '#' || c == 92; }))
+        return std::nullopt;
+    if (input.rfind("http://", 0) != 0 && input.rfind("https://", 0) != 0) return std::nullopt;
+    std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> handle(curl_url(), curl_url_cleanup);
+    if (!handle || curl_url_set(handle.get(), CURLUPART_URL, input.c_str(), CURLU_DISALLOW_USER) != CURLUE_OK)
+        return std::nullopt;
+    Url url;
+    url.scheme = url_field(handle.get(), CURLUPART_SCHEME);
+    url.host = url_field(handle.get(), CURLUPART_HOST);
+    std::transform(url.host.begin(), url.host.end(), url.host.begin(), [](unsigned char c) {
+        return static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
+    });
+    if (url.host.empty() || url.host.front() == '[' || url.host.find('%') != std::string::npos) return std::nullopt;
+    url.port = url_field(handle.get(), CURLUPART_PORT, CURLU_DEFAULT_PORT);
+    url.path = url_field(handle.get(), CURLUPART_PATH);
+    url.query = url_field(handle.get(), CURLUPART_QUERY);
+    url.had_query = input.find('?') != std::string::npos;
+    return url;
+}
+
+bool same_portal(const std::string& location, const std::string& portal) {
+    const auto found = parse_url(location);
+    const auto want = parse_url(portal);
+    return found && want && found->scheme == want->scheme && found->host == want->host &&
+           found->port == want->port &&
+           (found->path == want->path || found->path.rfind("/eportal/", 0) == 0);
+}
+
+Config read_config(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) throw std::runtime_error("Cannot open INI; copy config.example.ini and edit it");
+    constexpr std::size_t max_ini = 64 * 1024;
+    std::string data(max_ini + 1, '\0');
+    file.read(data.data(), static_cast<std::streamsize>(data.size()));
+    if (file.bad() || static_cast<std::size_t>(file.gcount()) > max_ini)
+        throw std::runtime_error("Cannot read INI or it exceeds 64 KiB");
+    data.resize(static_cast<std::size_t>(file.gcount()));
+    if (data.rfind("\xef\xbb\xbf", 0) == 0) data.erase(0, 3);
+    if (data.find('\0') != std::string::npos) throw std::runtime_error("INI contains a NUL byte");
+
+    std::map<std::pair<std::string, std::string>, std::string> values;
+    const std::map<std::string, std::vector<std::string>> allowed{
+        {"general", {"profile", "interval_seconds"}},
+        {"teaching", {"username", "interface", "gateway_ipv4", "ac_id"}},
+        {"dorm", {"username", "interface", "gateway_ipv4", "portal_url", "allow_insecure_http"}},
+        {"probe", {"url", "expected_status", "expected_body"}}};
+    std::string group;
+    std::size_t line_no = 0;
+    for (std::size_t start = 0; start < data.size();) {
+        ++line_no;
+        auto end = data.find('\n', start);
+        auto line = trim(data.substr(start, end == std::string::npos ? end : end - start));
+        start = end == std::string::npos ? data.size() : end + 1;
+        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+        if (line.front() == '[' && line.back() == ']') {
+            group = trim(line.substr(1, line.size() - 2));
+            if (allowed.count(group)) continue;
+        } else if (auto eq = line.find('='); eq != std::string::npos && allowed.count(group)) {
+            auto key = trim(line.substr(0, eq));
+            const auto& keys = allowed.at(group);
+            if (std::find(keys.begin(), keys.end(), key) != keys.end() &&
+                values.emplace(std::make_pair(group, key), trim(line.substr(eq + 1))).second) continue;
+        }
+        throw std::runtime_error("Unknown, malformed, or duplicate INI entry at line " + std::to_string(line_no));
+    }
+    const auto get = [&values](const std::string& s, const std::string& k, const std::string& fallback = "") {
+        auto it = values.find({s, k});
+        return it == values.end() ? fallback : it->second;
+    };
+    Config c;
+    auto profile = get("general", "profile", "teaching");
+    if (profile == "dorm") c.profile = Profile::dorm;
+    else if (profile != "teaching") throw std::runtime_error("profile must be teaching or dorm");
+    c.interval = Seconds(number(get("general", "interval_seconds", "180"), 10, 86400, "interval_seconds"));
+    c.username = get(profile, "username");
+    c.interface_id = get(profile, "interface");
+    c.gateway = get(profile, "gateway_ipv4");
+    if (c.username.empty() || c.username.size() > 253 ||
+        std::any_of(c.username.begin(), c.username.end(), [](unsigned char x) { return x < 32 || x == 127; }))
+        throw std::runtime_error("Set username in the selected profile");
+    if (c.interface_id.empty() || !ipv4(c.gateway) || c.gateway == "0.0.0.0")
+        throw std::runtime_error("Set interface and gateway_ipv4 from --list-networks");
+
+    c.ac_id = std::to_string(number(get("teaching", "ac_id", c.ac_id), 1, 65535, "ac_id"));
+    c.dorm_portal = get("dorm", "portal_url", c.dorm_portal);
+    auto allow = get("dorm", "allow_insecure_http", "false");
+    if (allow != "true" && allow != "false") throw std::runtime_error("allow_insecure_http must be true or false");
+    c.allow_http = allow == "true";
+    auto portal = parse_url(c.dorm_portal);
+    if (!portal || portal->had_query || portal->path == "/" ||
+        (portal->scheme == "http" && !private_ipv4(portal->host)))
+        throw std::runtime_error("portal_url must be an HTTPS endpoint or a private IPv4 HTTP endpoint without a query");
+    c.probe_url = get("probe", "url", c.probe_url);
+    if (!parse_url(c.probe_url)) throw std::runtime_error("Invalid probe URL");
+    c.probe_status = number(get("probe", "expected_status", "200"), 200, 299, "expected_status");
+    c.probe_body = get("probe", "expected_body", c.probe_body);
+    return c;
+}
+} // namespace szu
