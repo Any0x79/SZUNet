@@ -13,8 +13,8 @@ XEncode routine and SRun Base64 alphabet) were adapted from:
   the earlier monitoring approach used by SZU Network Guardian.
 
 The two copyright notices below apply to the adapted MIT-licensed portions.
-Libraries brought in at build time have their own licenses. Windows CI includes
-the dependency notices supplied by vcpkg with the statically linked program.
+Libraries brought in at build time have their own licenses. Windows CI bundles MinGW-w64 runtime DLLs and copies the associated notices
+provided by their MSYS2 packages.
 
 MIT License
 

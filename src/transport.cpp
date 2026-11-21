@@ -122,6 +122,12 @@ Reply CurlHttp::perform(const Network& net, std::string url, bool connect_only, 
           opt(CURLOPT_IPRESOLVE, static_cast<long>(CURL_IPRESOLVE_V4)) && opt(CURLOPT_INTERFACE, source.c_str()) &&
           opt(CURLOPT_SOCKOPTFUNCTION, bind_socket) && opt(CURLOPT_SOCKOPTDATA, &net) &&
           opt(CURLOPT_SSL_VERIFYPEER, 1L) && opt(CURLOPT_SSL_VERIFYHOST, 2L) &&
+#ifdef __MINGW32__
+          // A redistributed MSYS2 libcurl cannot rely on the builder's CA bundle path.
+          opt(CURLOPT_SSL_OPTIONS, static_cast<long>(CURLSSLOPT_NATIVE_CA)) &&
+          opt(CURLOPT_CAINFO, static_cast<const char*>(nullptr)) &&
+          opt(CURLOPT_CAPATH, static_cast<const char*>(nullptr)) &&
+#endif
           opt(CURLOPT_SSLVERSION, static_cast<long>(CURL_SSLVERSION_TLSv1_2)) &&
           opt(CURLOPT_CONNECTTIMEOUT_MS, 4000L) && opt(CURLOPT_TIMEOUT_MS, 10000L) &&
           opt(CURLOPT_NOSIGNAL, 1L) && opt(CURLOPT_HTTPHEADER, headers.get()) &&

@@ -54,14 +54,24 @@ ctest --test-dir build --output-on-failure
 ./build/szu-net --help
 ```
 
-Windows（PowerShell，安装 Visual Studio 2022 的 C++ 工具及 vcpkg，设置 `VCPKG_ROOT`）：
+Windows（[MSYS2 UCRT64](https://www.msys2.org/docs/environments/)，不需要 Visual Studio 或 vcpkg）：
 
-```powershell
-& "$env:VCPKG_ROOT/vcpkg.exe" install "curl[core,ssl]:x64-windows-static" "openssl:x64-windows-static" "jsoncpp:x64-windows-static"
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
-.\build\Release\szu-net.exe --help
+打开 **MSYS2 UCRT64** 终端。先执行 `pacman -Syu`；如果提示关闭终端，重新打开 UCRT64 后再执行一次。
+
+```bash
+pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,binutils,cmake,ninja,pkgconf,curl,openssl,jsoncpp}
+cmake -S . -B build-mingw -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-mingw
+ctest --test-dir build-mingw --output-on-failure
+./build-mingw/szu-net.exe --help
+```
+
+如果要给没有安装 MSYS2 的机器使用，运行下面的命令整理发行目录，分发整个目录，不要单独复制 EXE。
+Windows 构建使用系统信任的 CA 证书，仍然校验 HTTPS 证书和主机名。
+
+```bash
+cmake --install build-mingw --prefix build-mingw/dist
+bash scripts/bundle-mingw-runtime.sh build-mingw/dist
 ```
 
 测试使用模拟门户、虚拟等待和测试账号，不请求真实认证接口。校内实测请在两区分别测试：先观察
@@ -79,7 +89,8 @@ git remote add origin https://github.com/YOUR-USER/szu-net-cli.git
 git push -u origin main
 ```
 
-Actions 会运行两平台测试并上传构建产物，不自动发布 Release。Linux 的 CI 产物基于
+Actions 会运行两平台测试并上传构建产物，不自动发布 Release。Windows 产物由 MinGW-w64
+构建并包含所需 DLL；解压后保留 `bin/` 下的 EXE 和 DLL 在同一目录。Linux 的 CI 产物基于
 Ubuntu 24.04 并动态链接依赖；如果通过 Actions ZIP 下载，可能需执行 `chmod +x bin/szu-net`。
 发布前在两区及两平台验证，并将验证过的包及许可证手动附到 Release。
 
