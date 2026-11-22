@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copy just the UCRT64 DLLs imported by the installed executable (transitively).
+# Copy just the UCRT64 DLLs imported by the installed executables (transitively).
 set -euo pipefail
 export LC_ALL=C
 
@@ -9,11 +9,10 @@ if [[ $# -ne 1 || ${MSYSTEM:-} != UCRT64 || -z ${MINGW_PREFIX:-} ]]; then
 fi
 
 prefix=$1
-binary="$prefix/bin/szu-net.exe"
+queue=("$prefix/bin/szu-net.exe" "$prefix/bin/szu-net-tray.exe")
 system="$(cygpath -u "${SYSTEMROOT:-${SystemRoot:-C:/Windows}}")/System32"
-[[ -f "$binary" && -d "$system" ]] || { echo "Missing installed executable or Windows System32 directory" >&2; exit 1; }
+[[ -f "${queue[0]}" && -f "${queue[1]}" && -d "$system" ]] || { echo "Missing installed executable or Windows System32 directory" >&2; exit 1; }
 declare -A seen=() packages=()
-queue=("$binary")
 for ((i=0; i<${#queue[@]}; ++i)); do
     imports=$(objdump -p -- "${queue[i]}" | awk '$1 == "DLL" && $2 == "Name:" {print $3}')
     while IFS= read -r dll; do

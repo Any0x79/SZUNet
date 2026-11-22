@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -111,4 +112,9 @@ private:
     unsigned retries_ = 0;
     bool rejected_ = false;
 };
+
+enum class RunMode { monitor, once, check };
+using StatusReport = std::function<void(Profile, std::string_view, bool error)>;
+int run_profiles(const std::vector<Config>&, Http&, RunMode, const std::function<bool()>& stopped,
+                 const StatusReport&);
 } // namespace szu

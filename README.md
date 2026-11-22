@@ -1,10 +1,14 @@
 # 深大校园网自动重连 · SZU Net CLI
 
-无图形界面的 C++ 命令行工具：教学办公区使用深澜 SRun，宿舍区使用 ePortal。
+校园网认证工具，提供命令行和 Windows 托盘入口。教学办公区使用深澜 SRun，宿舍区使用 ePortal。
 支持 Windows 10/11 和 Linux，不支持 iOS。它只负责在**已经接入校园网络**后恢复认证；
 不控制网卡开关、Wi-Fi 连接或操作系统的代理设置。仅用于自己的校园网账号。
 
 ## 使用
+
+Windows 发行包中双击 `bin/szu-net-tray.exe` 启动托盘程序。右键点击通知区域中的 SZU Net 图标，
+可查看运行状态、编辑同目录的 `config.ini`，或勾选开机自启动。保存配置后选择「重新运行」应用更改。
+自动模式完成一轮认证后，托盘继续保留最后的结果。启用开机自启动后，程序会在当前用户登录 Windows 时运行。
 
 1. 接入对应区域的校园 Wi-Fi 或有线网，在程序所在目录运行 `szu-net --list-networks`
    （Windows：`.\szu-net.exe --list-networks`），记下校园网卡的 `interface` 和 `gateway_ipv4`。

@@ -1,12 +1,9 @@
 #include "szu.hpp"
 
-#include <algorithm>
 #include <atomic>
 #include <csignal>
-#include <future>
 #include <iostream>
 #include <stdexcept>
-#include <thread>
 
 namespace {
 static_assert(std::atomic<bool>::is_always_lock_free, "The signal handler needs a lock-free stop flag");
@@ -14,16 +11,6 @@ std::atomic<bool> interrupted{false};
 void on_interrupt(int) { interrupted.store(true, std::memory_order_relaxed); }
 bool stopped() { return interrupted.load(std::memory_order_relaxed); }
 
-bool pause(szu::Seconds duration) {
-    using namespace std::chrono;
-    const auto end = steady_clock::now() + duration;
-    while (!stopped()) {
-        const auto remaining = end - steady_clock::now();
-        if (remaining <= steady_clock::duration::zero()) return true;
-        std::this_thread::sleep_for(std::min(remaining, duration_cast<steady_clock::duration>(milliseconds{200})));
-    }
-    return false;
-}
 void usage() {
     std::cout << "szu-net 0.1.0\n"
                  "Usage: szu-net [--config PATH] [--profile teaching|dorm] [--interval SECONDS]\n"
@@ -36,72 +23,6 @@ void usage() {
                  "Exit: 0 accepted/online, 1 unsuccessful, 2 configuration or local error.\n";
 }
 enum class Mode { monitor, once, check, set_password, networks, help, version };
-
-szu::Monitor make_monitor(const szu::Config& config, szu::Http& http) {
-    return szu::Monitor(config, http, [&config] { return szu::match_network(config); },
-                        [&config] { return szu::load_password(config); }, pause);
-}
-
-void print_state(szu::Profile profile, szu::State state) {
-    std::cout << '[' << szu::profile_name(profile) << "] " << szu::state_message(state) << std::endl;
-}
-
-int monitor_profile(const szu::Config& config, szu::Http& http, Mode mode) {
-    auto monitor = make_monitor(config, http);
-    std::optional<szu::State> last;
-    while (!stopped()) {
-        const auto result = monitor.cycle(mode == Mode::check);
-        if (result.state == szu::State::stopped) break;
-        if (last != result.state) print_state(config.profile, result.state);
-        last = result.state;
-        if (mode != Mode::monitor) return result.success() ? 0 : 1;
-        if (!pause(monitor.next_delay(result))) break;
-    }
-    return 0;
-}
-
-std::optional<szu::Network> authentication_network(const std::vector<szu::Config>& profiles) {
-    for (const auto& network : szu::list_networks()) {
-        if (std::any_of(profiles.begin(), profiles.end(), [&](const szu::Config& profile) {
-                return network.id == profile.interface_id && network.gateway == profile.gateway;
-            })) return network;
-    }
-    return std::nullopt;
-}
-
-int run_automatic(const std::vector<szu::Config>& profiles, szu::Http& http, bool check_only) {
-    const auto network = check_only ? std::optional<szu::Network>{} : authentication_network(profiles);
-    struct Outcome {
-        std::optional<szu::Result> result;
-        std::string error;
-    };
-    const auto run_one = [&](const szu::Config& config) -> Outcome {
-        try {
-            auto monitor = make_monitor(config, http);
-            if (check_only) return {monitor.cycle(true), {}};
-            if (network) return {monitor.authenticate(*network), {}};
-            return {szu::Result{szu::State::no_network}, {}};
-        } catch (const std::runtime_error& e) {
-            return {std::nullopt, e.what()};
-        }
-    };
-    auto teaching = std::async(std::launch::async, run_one, std::cref(profiles.front()));
-    const auto dorm = run_one(profiles.back());
-    const auto teaching_result = teaching.get();
-
-    const auto report = [](szu::Profile profile, const Outcome& outcome) {
-        if (!outcome.result) {
-            std::cerr << "Error [" << szu::profile_name(profile) << "]: " << outcome.error << '\n';
-            return 2;
-        }
-        if (outcome.result->state == szu::State::stopped) return 1;
-        print_state(profile, outcome.result->state);
-        return outcome.result->success() ? 0 : 1;
-    };
-    const auto teaching_status = report(profiles.front().profile, teaching_result);
-    const auto dorm_status = report(profiles.back().profile, dorm);
-    return (teaching_status == 2 || dorm_status == 2) ? 2 : std::min(teaching_status, dorm_status);
-}
 
 int run(const std::vector<std::filesystem::path>& args) {
     std::filesystem::path config("config.ini");
@@ -178,8 +99,13 @@ int run(const std::vector<std::filesystem::path>& args) {
         std::cout << "Password stored for the selected profile.\n";
         return 0;
     }
-    const auto result = profiles.size() == 1 ? monitor_profile(profiles.front(), http, mode)
-                                             : run_automatic(profiles, http, mode == Mode::check);
+    const auto run_mode = mode == Mode::check ? szu::RunMode::check :
+                          mode == Mode::once ? szu::RunMode::once : szu::RunMode::monitor;
+    const auto result = szu::run_profiles(profiles, http, run_mode, stopped,
+        [](szu::Profile profile, std::string_view message, bool error) {
+            if (error) std::cerr << "Error [" << szu::profile_name(profile) << "]: " << message << '\n';
+            else std::cout << '[' << szu::profile_name(profile) << "] " << message << std::endl;
+        });
     if (stopped()) std::cout << "Stopped.\n";
     return result;
 }
