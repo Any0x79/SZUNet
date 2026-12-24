@@ -14,6 +14,8 @@ using Seconds = std::chrono::seconds;
 using Params = std::vector<std::pair<std::string, std::string>>;
 using Pause = std::function<bool(Seconds)>;
 
+std::string native_user_agent();
+
 enum class Profile { teaching, dorm };
 struct Config {
     Profile profile = Profile::teaching;
@@ -23,7 +25,7 @@ struct Config {
     std::string dorm_portal = "http://172.30.255.42:801/eportal/portal/login/";
     bool allow_http = false;
     std::string probe_url = "http://www.msftconnecttest.com/connecttest.txt";
-    std::string user_agent = "szu-net-cli/0.1";
+    std::string user_agent = native_user_agent();
     int probe_status = 200;
     std::string probe_body = "Microsoft Connect Test";
 };
@@ -67,7 +69,7 @@ public:
 };
 class CurlHttp final : public Http {
 public:
-    explicit CurlHttp(std::function<bool()> stopped = {}, std::string user_agent = "szu-net-cli/0.1");
+    explicit CurlHttp(std::function<bool()> stopped = {}, std::string user_agent = native_user_agent());
     ~CurlHttp() override;
     CurlHttp(const CurlHttp&) = delete;
     CurlHttp& operator=(const CurlHttp&) = delete;

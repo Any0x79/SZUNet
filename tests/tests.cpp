@@ -120,6 +120,13 @@ void config() {
         try { (void)read_config(ini); } catch (const std::runtime_error&) { rejected = true; }
         check(rejected, "invalid INI not rejected");
     }
+    check(c.user_agent == native_user_agent(), "omitted UA should identify native client");
+    write(valid + "[probe]\n# comment\n");
+    check(read_config(ini).front().user_agent == c.user_agent, "hash comment");
+    auto blank = valid;
+    blank.insert(blank.find("profile=dorm"), "user_agent=  \n");
+    write(blank);
+    check(read_config(ini).front().user_agent == c.user_agent, "blank UA fallback");
     check(!load_password(c), "empty INI password must not use an external store");
     write("[dorm]\nusername=test\npassword=a=b#;!\ngateway_ipv4=10.20.30.1\n[general]\nprofile=dorm\n");
     auto automatic = read_config(ini).front();

@@ -12,6 +12,24 @@
 #include <string_view>
 
 namespace szu {
+std::string native_user_agent() {
+#ifdef _WIN32
+    const char* os = "Windows";
+#else
+    const char* os = "Linux";
+#endif
+#if defined(_M_ARM64) || defined(__aarch64__)
+    const char* arch = "arm64";
+#elif defined(_M_X64) || defined(__x86_64__)
+    const char* arch = "x64";
+#elif defined(_M_IX86) || defined(__i386__)
+    const char* arch = "x86";
+#else
+    const char* arch = "unknown";
+#endif
+    return std::string("SZU-Net/0.1.0 (") + os + "; " + arch + ")";
+}
+
 namespace {
 std::string trim(const std::string& s) {
     auto start = s.find_first_not_of(" \t\r\n");
@@ -139,7 +157,8 @@ std::vector<Config> read_config(const std::filesystem::path& path, std::optional
         throw std::runtime_error("profile must be auto, teaching, or dorm");
     if (profile_override) profile = profile_name(*profile_override);
     c.user_agent = get("general", "user_agent", c.user_agent);
-    if (c.user_agent.empty() || c.user_agent.size() > 512 ||
+    if (c.user_agent.empty()) c.user_agent = native_user_agent();
+    if (c.user_agent.size() > 512 ||
         std::any_of(c.user_agent.begin(), c.user_agent.end(), [](unsigned char ch) { return ch < 32 || ch > 126; }))
         throw std::runtime_error("Invalid user_agent: expected 1-512 printable ASCII characters");
     c.interval = interval_override ? *interval_override : parse_interval(get("general", "interval_seconds", "180"));
