@@ -1,2 +1,6 @@
 101 ICON "tray.ico"
+102 ICON "online.ico"
+103 ICON "retry.ico"
+104 ICON "failed.ico"
+105 ICON "offline.ico"
 1 24 "app.manifest"

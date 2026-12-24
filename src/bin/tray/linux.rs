@@ -18,28 +18,86 @@ use std::{
 };
 use szu_net::{
     config::{self, editor::Document},
-    linux, status_zh, Activity, Mode,
+    linux, status_zh, Activity, Mode, TrayState,
 };
 
 enum Event {
     Open(u32),
     Quit,
     TrayLost,
-    Status(String),
-    Checked(String),
+    Status(String, TrayState),
+    Checked(String, TrayState),
     Apply,
 }
 
-struct Icon(Sender<Event>);
+struct Icon(Sender<Event>, TrayState);
+fn frames(bytes: &[u8]) -> Vec<gtk::gdk_pixbuf::Pixbuf> {
+    // Each embedded ICO entry contains a PNG at the requested physical size.
+    bytes[6..]
+        .chunks_exact(16)
+        .take(bytes[4] as usize)
+        .map(|e| {
+            let size = u32::from_le_bytes(e[8..12].try_into().unwrap()) as usize;
+            let start = u32::from_le_bytes(e[12..16].try_into().unwrap()) as usize;
+            let loader = gtk::gdk_pixbuf::PixbufLoader::with_type("png").unwrap();
+            loader.write(&bytes[start..start + size]).unwrap();
+            loader.close().unwrap();
+            loader.pixbuf().unwrap()
+        })
+        .collect()
+}
+fn pixmaps(state: TrayState) -> Vec<ksni::Icon> {
+    let data: &[u8] = match state {
+        TrayState::Online => include_bytes!("../../online.ico"),
+        TrayState::Retry => include_bytes!("../../retry.ico"),
+        TrayState::Failed => include_bytes!("../../failed.ico"),
+        TrayState::Offline => include_bytes!("../../offline.ico"),
+    };
+    frames(data)
+        .into_iter()
+        .map(|p| {
+            let width = p.width();
+            let height = p.height();
+            let mut data = p.read_pixel_bytes().as_ref().to_vec();
+            for px in data.chunks_exact_mut(4) {
+                px.rotate_right(1);
+            }
+            ksni::Icon {
+                width,
+                height,
+                data,
+            }
+        })
+        .collect()
+}
+#[test]
+fn four_icons() {
+    use TrayState::*;
+    let colors = [Online, Retry, Failed, Offline].map(|s| {
+        let icons = pixmaps(s);
+        assert_eq!(icons.len(), 7);
+        for i in &icons {
+            assert_eq!(i.data.len(), (i.width * i.height * 4) as usize);
+        }
+        icons[0].data[32..36].to_vec()
+    });
+    assert_eq!(
+        colors
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        4
+    );
+}
 impl ksni::Tray for Icon {
     fn id(&self) -> String {
         "szu-net".into()
     }
     fn title(&self) -> String {
-        "SZU Net".into()
+        format!("SZU Net · {}", self.1.label())
     }
-    fn icon_name(&self) -> String {
-        "network-transmit-receive".into()
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        pixmaps(self.1)
     }
     fn activate(&mut self, _: i32, _: i32) {
         let _ = self.0.send(Event::Open(0));
@@ -91,7 +149,7 @@ impl Worker {
             let profiles = match config::load(&path, None, None) {
                 Ok(c) => c,
                 Err(e) => {
-                    let _ = tx.send(Event::Status(e.into()));
+                    let _ = tx.send(Event::Status(e.into(), TrayState::Offline));
                     return;
                 }
             };
@@ -99,6 +157,10 @@ impl Worker {
                 if flag.load(Ordering::Acquire) {
                     return;
                 }
+                let state = match &a {
+                    Activity::Authenticating => TrayState::Retry,
+                    Activity::Finished(m) | Activity::Probe(_, m) => TrayState::from_result(m),
+                };
                 let text = match a {
                     Activity::Probe(n, m) => format!(
                         "{}\n{}   ·   {}   ·   网关 {}",
@@ -110,7 +172,7 @@ impl Worker {
                     Activity::Authenticating => "正在登录校园网…".into(),
                     Activity::Finished(m) => status_zh(m).into(),
                 };
-                let _ = tx.send(Event::Status(text));
+                let _ = tx.send(Event::Status(text, state));
             });
         });
         Self { stop, task }
@@ -136,7 +198,8 @@ fn open(app: &Application, path: PathBuf) -> Result<(), &'static str> {
         .title("SZU Net")
         .default_width(460)
         .build();
-    win.set_icon_name(Some("network-transmit-receive"));
+    let brand = frames(include_bytes!("../../tray.ico"));
+    win.set_icon_list(&brand);
     let tabs = Notebook::new();
     win.add(&tabs);
     let home = panel();
@@ -152,7 +215,7 @@ fn open(app: &Application, path: PathBuf) -> Result<(), &'static str> {
     let note = Label::new(None);
     note.style_context().add_class("dim-label");
     home.pack_start(
-        &gtk::Image::from_icon_name(Some("network-transmit-receive"), gtk::IconSize::Dialog),
+        &gtk::Image::from_pixbuf(brand.iter().find(|p| p.width() == 64)),
         true,
         true,
         0,
@@ -170,8 +233,17 @@ fn open(app: &Application, path: PathBuf) -> Result<(), &'static str> {
     settings.add(&error);
     settings.add(&save);
     let (tx, rx) = channel();
-    let icon = Icon(tx.clone()).spawn().ok();
+    let icon = Icon(tx.clone(), TrayState::Offline).spawn().ok();
     let can_hide = Rc::new(Cell::new(icon.is_some()));
+    let mut shown = TrayState::Offline;
+    let mut refresh = move |state: TrayState| {
+        if shown != state {
+            if let Some(handle) = &icon {
+                handle.update(move |i| i.1 = state);
+            }
+            shown = state;
+        }
+    };
     let hint = || "没有可用的系统托盘，关闭窗口将退出程序。";
     note.set_text(if can_hide.get() {
         "关闭窗口后在托盘继续监控。"
@@ -199,6 +271,10 @@ fn open(app: &Application, path: PathBuf) -> Result<(), &'static str> {
         let p = p.clone();
         thread::spawn(move || {
             let result = config::load(&p, None, None).and_then(|c| szu_net::check_access(&c));
+            let state = TrayState::from_result(match &result {
+                Ok((_, m)) => m,
+                Err(e) => e,
+            });
             let text = match result {
                 Ok((n, m)) => format!(
                     "{}\n{}   ·   {}   ·   网关 {}",
@@ -210,7 +286,7 @@ fn open(app: &Application, path: PathBuf) -> Result<(), &'static str> {
                 Err(message) if szu_net::no_network(message) => status_zh(message).into(),
                 Err(message) => message.into(),
             };
-            let _ = sender.send(Event::Checked(text));
+            let _ = sender.send(Event::Checked(text, state));
         });
     });
     let sender = tx.clone();
@@ -241,7 +317,7 @@ fn open(app: &Application, path: PathBuf) -> Result<(), &'static str> {
     let mut worker: Option<Worker> = None;
     let mut restart = false;
     glib::timeout_add_local(Duration::from_millis(150), move || {
-        let _keep = (&icon, &guard);
+        let _keep = &guard;
         if win.application().is_none() {
             if let Some(w) = &worker {
                 w.cancel();
@@ -267,6 +343,7 @@ fn open(app: &Application, path: PathBuf) -> Result<(), &'static str> {
                     win.present();
                 }
                 Event::Apply => {
+                    refresh(TrayState::Offline);
                     tabs.set_current_page(Some(0));
                     status.set_text("正在应用设置…");
                     details.set_text("");
@@ -275,11 +352,13 @@ fn open(app: &Application, path: PathBuf) -> Result<(), &'static str> {
                     }
                     restart = true;
                 }
-                Event::Checked(text) => {
+                Event::Checked(text, state) => {
+                    refresh(state);
                     check.set_sensitive(true);
                     details.set_text(&text);
                 }
-                Event::Status(text) if !restart => {
+                Event::Status(text, state) if !restart => {
+                    refresh(state);
                     if let Some((msg, net)) = text.split_once('\n') {
                         status.set_text(msg);
                         details.set_text(net);

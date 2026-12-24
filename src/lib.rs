@@ -445,6 +445,41 @@ fn redirects() {
     assert!(!same_portal("http://10.1.1.1/eportal/login", &u));
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(usize)]
+pub enum TrayState {
+    Online = 102,
+    Retry,
+    Failed,
+    #[default]
+    Offline,
+}
+impl TrayState {
+    pub fn from_result(msg: &str) -> Self {
+        match msg {
+            ONLINE | RECOVERED => Self::Online,
+            NO_NET | STOP | MISSING => Self::Offline,
+            OFFLINE | ACCEPTED => Self::Retry,
+            _ => Self::Failed,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Online => "已连接",
+            Self::Retry => "正在重连",
+            Self::Failed => "登录或检测失败",
+            Self::Offline => "未接入或未配置",
+        }
+    }
+}
+#[test]
+fn tray_transitions() {
+    use TrayState::*;
+    assert_eq!(
+        [NO_NET, OFFLINE, REJECT, ACCEPTED, RECOVERED, ONLINE, STOP].map(TrayState::from_result),
+        [Offline, Retry, Failed, Retry, Online, Online, Offline]
+    );
+}
 pub fn no_network(msg: &str) -> bool {
     msg == NO_NET
 }
