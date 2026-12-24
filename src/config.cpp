@@ -11,6 +11,59 @@
 #include <stdexcept>
 #include <string_view>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <wincrypt.h>
+
+namespace {
+std::string dpapi(std::string input, bool encrypt) {
+    DWORD size = 0;
+    if (!encrypt) {
+        std::string decoded(input.size(), 0);
+        size = static_cast<DWORD>(decoded.size());
+        if (!CryptStringToBinaryA(input.data(), size, CRYPT_STRING_HEX,
+                reinterpret_cast<BYTE*>(decoded.data()), &size, nullptr, nullptr) || !size)
+            throw std::runtime_error("Invalid DPAPI password. Re-enter password in config.ini.");
+        decoded.resize(size);
+        input.swap(decoded);
+    }
+    DATA_BLOB in{static_cast<DWORD>(input.size()), reinterpret_cast<BYTE*>(input.data())}, out{};
+    BOOL ok = encrypt
+        ? CryptProtectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)
+        : CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out);
+    if (!ok) throw std::runtime_error("DPAPI failed. Check Windows account or re-enter password.");
+    std::unique_ptr<void, decltype(&LocalFree)> guard(out.pbData, LocalFree);
+    if (!encrypt) {
+        std::string plain(reinterpret_cast<char*>(out.pbData), out.cbData);
+        SecureZeroMemory(out.pbData, out.cbData);
+        return plain;
+    }
+    std::string result = "dpapi:";
+    constexpr char hex[] = "0123456789abcdef";
+    for (DWORD i = 0; i < out.cbData; ++i) {
+        result += hex[out.pbData[i] >> 4];
+        result += hex[out.pbData[i] & 15];
+    }
+    return result;
+}
+
+void save_protected(const std::filesystem::path& path, const std::string& bytes) {
+    auto tmp = path;
+    tmp += L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetCurrentThreadId());
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot save encrypted INI. Check folder permissions.");
+    DWORD written = 0;
+    bool ok = WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)
+              && written == bytes.size() && FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok || !ReplaceFileW(path.c_str(), tmp.c_str(), nullptr, 0, nullptr, nullptr)) {
+        DeleteFileW(tmp.c_str());
+        throw std::runtime_error("Cannot replace config.ini with encrypted INI.");
+    }
+}
+}
+#endif
+
 namespace szu {
 std::string native_user_agent() {
 #ifdef _WIN32
@@ -119,6 +172,11 @@ std::vector<Config> read_config(const std::filesystem::path& path, std::optional
     if (file.bad() || static_cast<std::size_t>(file.gcount()) > max_ini)
         throw std::runtime_error("Cannot read INI or it exceeds 64 KiB");
     data.resize(static_cast<std::size_t>(file.gcount()));
+    file.close();
+#ifdef _WIN32
+    auto protected_ini = data;
+    std::size_t shift = data.size();
+#endif
     if (data.rfind("\xef\xbb\xbf", 0) == 0) data.erase(0, 3);
     if (data.find('\0') != std::string::npos) throw std::runtime_error("INI contains a NUL byte");
 
@@ -128,9 +186,16 @@ std::vector<Config> read_config(const std::filesystem::path& path, std::optional
         {"teaching", {"username", "password", "interface", "gateway_ipv4", "ac_id"}},
         {"dorm", {"username", "password", "interface", "gateway_ipv4", "portal_url", "allow_insecure_http"}},
         {"probe", {"url", "expected_status", "expected_body"}}};
+#ifdef _WIN32
+    shift -= data.size();
+    bool changed = false;
+#endif
     std::string group;
     std::size_t line_no = 0;
     for (std::size_t start = 0; start < data.size();) {
+#ifdef _WIN32
+        auto offset = start;
+#endif
         ++line_no;
         auto end = data.find('\n', start);
         auto line = trim(data.substr(start, end == std::string::npos ? end : end - start));
@@ -143,7 +208,24 @@ std::vector<Config> read_config(const std::filesystem::path& path, std::optional
             auto key = trim(line.substr(0, eq));
             const auto& keys = allowed.at(group);
             if (std::find(keys.begin(), keys.end(), key) != keys.end() &&
-                values.emplace(std::make_pair(group, key), trim(line.substr(eq + 1))).second) continue;
+                values.emplace(std::make_pair(group, key), trim(line.substr(eq + 1))).second) {
+#ifdef _WIN32
+                auto& value = values.at({group, key});
+                if (key == "password" && !value.empty()) {
+                    if (value.rfind("dpapi:", 0) == 0) {
+                        value = dpapi(value.substr(6), false);
+                    } else {
+                        if (value.size() > 1024) throw std::runtime_error("Password too long");
+                        auto encrypted = dpapi(value, true);
+                        auto pos = data.find(value, data.find('=', offset) + 1);
+                        protected_ini.replace(pos + shift, value.size(), encrypted);
+                        shift += encrypted.size() - value.size();
+                        changed = true;
+                    }
+                }
+#endif
+                continue;
+            }
         }
         throw std::runtime_error("Unknown, malformed, or duplicate INI entry at line " + std::to_string(line_no));
     }
@@ -196,6 +278,12 @@ std::vector<Config> read_config(const std::filesystem::path& path, std::optional
             throw std::runtime_error("Set gateway_ipv4 in [" + section + "] from --list-networks");
         profiles.push_back(c);
     }
+#ifdef _WIN32
+    if (changed) {
+        if (protected_ini.size() > max_ini) throw std::runtime_error("Encrypted INI exceeds 64 KiB");
+        save_protected(path, protected_ini);
+    }
+#endif
     return profiles;
 }
 } // namespace szu

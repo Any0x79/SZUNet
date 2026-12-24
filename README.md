@@ -20,7 +20,7 @@ Windows 发行包中双击 `bin/szu-net-tray.exe` 启动托盘程序。右键点
    教学区先向 SRun 获取挑战值再提交登录，宿舍区直接向 ePortal 提交登录。
    两边返回或超时后报告各自结果并退出。也可设置 `profile=teaching` 或 `profile=dorm`
    使用单区监控。
-3. 密码只从 INI 读取，按明文保存，不再读取系统凭据。请将个人配置放在仓库外的私有目录，
+3. Windows 下填写明文密码，启动或重载有效配置后自动用当前用户的 DPAPI 加密并写回 `password=dpapi:...`。换电脑或 Windows 账户时请重新填入原密码。Linux 仍为明文。请将个人配置放在仓库外的私有目录，
    Linux 上建议使用 `chmod 600 config.ini`。不要上传或分享已填好的文件。
    `interface=auto`（也可留空或省略）按指定网关选择网卡；多个网卡匹配时请填写具体接口 ID。
 4. 在自动模式运行 `szu-net` 或 `szu-net --once`，直接认证一次。至少一个门户接受认证时退出码为 0。
