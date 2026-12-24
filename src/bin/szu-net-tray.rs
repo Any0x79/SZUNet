@@ -74,7 +74,9 @@ mod tray {
                         if text[0] == "正在检测校园网…" {
                             text[0].clear()
                         }
-                        let (i, label) = if kind == "dorm" {
+                        let (i, label) = if kind == "auto" {
+                            (0, "自动模式")
+                        } else if kind == "dorm" {
                             (1, "宿舍区")
                         } else {
                             (0, "教学区")

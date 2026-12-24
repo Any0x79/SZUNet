@@ -237,60 +237,76 @@ pub fn run(
     stop: &AtomicBool,
     report: impl Fn(&str, &str) + Sync,
 ) -> i32 {
-    let dual = profiles.len() == 2;
-    let shared = if dual && mode != Mode::Check {
-        profiles.iter().find_map(network::select)
-    } else {
-        None
-    };
-    let run_one = |c: &Config| {
-        let mut last = "";
+    // Auto has one monitor and one status. Never authenticate both zones
+    // concurrently or overwrite a verified connection with another zone's error.
+    if let [teaching, dorm] = profiles {
+        let mut paused = [false; 2];
         let mut backoff = 15;
-        let mut paused = false;
-        while !stop.load(Ordering::Relaxed) {
-            let direct = dual && mode != Mode::Check;
-            let selected = if direct {
-                shared.clone()
-            } else {
-                network::select(c)
-            };
-            let result = selected.as_ref().ok_or(NO_NET).and_then(|n| {
-                let session = Session { c, n, stop };
-                if direct {
-                    session.login()
-                } else {
-                    session.cycle(mode == Mode::Check, paused)
+        let mut last = "";
+        while !stop.load(Ordering::Acquire) {
+            let mut result = Err(NO_NET);
+            for (i, c) in [dorm, teaching].into_iter().enumerate() {
+                let Some(n) = network::select(c) else {
+                    continue;
+                };
+                let session = Session { c, n: &n, stop };
+                let attempt = session.cycle(mode == Mode::Check, paused[i]);
+                if attempt == Err(STOP) || stop.load(Ordering::Acquire) {
+                    return 0;
                 }
-            });
+                if attempt == Err(REJECT) {
+                    paused[i] = true;
+                }
+                if attempt.is_ok() {
+                    result = attempt;
+                    break;
+                }
+                if result == Err(NO_NET) || attempt == Err(REJECT) {
+                    result = attempt;
+                }
+            }
             let msg = result.unwrap_or_else(|s| s);
-            if msg == STOP {
-                break;
+            if msg != last {
+                report("auto", msg);
+                last = msg;
             }
-            if msg == REJECT {
-                paused = true
-            }
-            if last != msg {
-                report(c.kind, msg);
-                last = msg
-            }
-            if dual || mode != Mode::Monitor {
+            if mode != Mode::Monitor {
                 return i32::from(result.is_err());
             }
-            if pause(stop, delay(msg, c.interval, &mut backoff)).is_err() {
+            if pause(stop, delay(msg, dorm.interval, &mut backoff)).is_err() {
                 break;
             }
         }
-        0
-    };
-    match profiles {
-        [a, b] => thread::scope(|scope| {
-            let first = scope.spawn(|| run_one(a));
-            let second = run_one(b);
-            first.join().unwrap_or(2).min(second)
-        }),
-        [a] => run_one(a),
-        _ => 2,
+        return 0;
     }
+    let Some(c) = profiles.first() else { return 2 };
+    let mut last = "";
+    let mut backoff = 15;
+    let mut paused = false;
+    while !stop.load(Ordering::Relaxed) {
+        let result = network::select(c)
+            .as_ref()
+            .ok_or(NO_NET)
+            .and_then(|n| Session { c, n, stop }.cycle(mode == Mode::Check, paused));
+        let msg = result.unwrap_or_else(|s| s);
+        if msg == STOP {
+            break;
+        }
+        if msg == REJECT {
+            paused = true
+        }
+        if last != msg {
+            report(c.kind, msg);
+            last = msg
+        }
+        if mode != Mode::Monitor {
+            return i32::from(result.is_err());
+        }
+        if pause(stop, delay(msg, c.interval, &mut backoff)).is_err() {
+            break;
+        }
+    }
+    0
 }
 #[test]
 fn retries() {
@@ -312,8 +328,8 @@ fn redirects() {
 /// Tray strings are separate from the CLI output.
 pub fn status_zh(message: &str) -> &'static str {
     match message {
-        ONLINE => "网络已连接。",
-        RECOVERED => "登录成功，网络已恢复。",
+        ONLINE => "校园网已连接。",
+        RECOVERED => "登录成功，校园网已连接。",
         ACCEPTED => "认证服务器已接受登录请求，尚未检测外网。",
         OFFLINE => "网络未连接或需要登录。",
         REJECT => "账号或密码被拒绝，已暂停登录。请修改配置并保存。",
