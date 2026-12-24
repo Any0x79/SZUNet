@@ -31,6 +31,7 @@ type Profiles = Arc<Vec<config::Config>>;
 struct Snapshot {
     profiles: Option<Profiles>,
     message: String,
+    state: szu_net::TrayState,
     online: bool,
     busy: bool,
     checking: bool,
@@ -40,6 +41,9 @@ struct Snapshot {
     error: bool,
 }
 static SNAP: LazyLock<Mutex<Snapshot>> = LazyLock::new(Default::default);
+pub(super) fn state() -> szu_net::TrayState {
+    SNAP.lock().unwrap().state
+}
 pub(super) fn reset() {
     *SNAP.lock().unwrap() = Snapshot::default();
 }
@@ -77,6 +81,7 @@ fn alias(n: &Network) -> String {
 }
 impl Snapshot {
     fn result(&mut self, msg: &str) {
+        self.state = szu_net::TrayState::from_result(msg);
         self.online = szu_net::connected(msg);
         self.message = szu_net::status_zh(msg).trim_end_matches('。').to_owned();
         if szu_net::no_network(msg) {
@@ -103,6 +108,7 @@ pub(super) fn activity(event: Activity<'_>) {
     match event {
         Activity::Probe(n, msg) => s.probe(n, msg),
         Activity::Authenticating => {
+            s.state = szu_net::TrayState::Retry;
             s.busy = true;
             s.online = false;
         }

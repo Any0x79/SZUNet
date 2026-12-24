@@ -102,6 +102,7 @@ mod tray {
         }
         Ok(enabled)
     }
+    static SHOWN: AtomicU32 = AtomicU32::new(0);
     unsafe fn icon(hwnd: HWND, op: u32) -> bool {
         let mut d: NOTIFYICONDATAW = zeroed();
         d.cbSize = std::mem::size_of_val(&d) as u32;
@@ -109,13 +110,25 @@ mod tray {
         d.uID = 1;
         d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         d.uCallbackMessage = CALLBACK;
-        d.hIcon = LoadIconW(GetModuleHandleW(null()), 101usize as _);
+        let state = panel::state();
+        d.hIcon = LoadImageW(
+            GetModuleHandleW(null()),
+            state as usize as _,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_SHARED,
+        ) as _;
         if d.hIcon.is_null() {
             d.hIcon = LoadIconW(null_mut(), IDI_APPLICATION)
         }
-        let tip = wide("SZU Net · 校园网助手");
+        let tip = wide(&format!("SZU Net · {}", state.label()));
         d.szTip[..tip.len()].copy_from_slice(&tip);
-        Shell_NotifyIconW(op, &d) != 0
+        let ok = Shell_NotifyIconW(op, &d) != 0;
+        if ok {
+            SHOWN.store(state as u32, Ordering::Relaxed);
+        }
+        ok
     }
     unsafe fn menu(h: HWND) {
         let m = CreatePopupMenu();
@@ -174,6 +187,9 @@ mod tray {
             },
             STATUS => panel::open(false),
             WM_TIMER if w == 3 => {
+                if SHOWN.load(Ordering::Relaxed) != panel::state() as u32 {
+                    icon(h, NIM_MODIFY);
+                }
                 if changed() {
                     STOP.store(true, Ordering::Release);
                     SetTimer(h, 2, 200, None);
