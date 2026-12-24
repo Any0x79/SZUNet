@@ -202,7 +202,7 @@ thread_local! {
     static DIRTY:Cell<bool>=const{Cell::new(false)};
     static LOADING:Cell<bool>=const{Cell::new(false)};
     static DRAFT:RefCell<Option<Draft>>=const{RefCell::new(None)};
-    static FONTS:Cell<[HFONT;3]>=const{Cell::new([null_mut();3])};
+    static FONTS:Cell<[HFONT;4]>=const{Cell::new([null_mut();4])};
     static COLOR:Cell<u32>=const{Cell::new(0)};
 }
 unsafe fn item(id: i32) -> HWND {
@@ -270,7 +270,32 @@ unsafe fn resize(h: HWND, dpi: u32, pos: Option<RECT>) {
         }
     };
     SetWindowPos(h, null_mut(), x, y, w, ht, SWP_NOZORDER | SWP_NOACTIVATE);
-    let fonts = [(14, 400), (15, 600), (20, 600)].map(|(size, weight)| {
+    // Private to this process; register once across DPI changes and panel reopens.
+    static LOADED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let face = if *LOADED.get_or_init(|| {
+        let data = include_bytes!("mono.ttf");
+        let mut count = 0;
+        !AddFontMemResourceEx(data.as_ptr().cast(), data.len() as u32, null(), &mut count)
+            .is_null()
+            && count > 0
+    }) {
+        w!("SZU Mono")
+    } else {
+        w!("Microsoft YaHei UI")
+    };
+    static ACTION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let action = if *ACTION.get_or_init(|| {
+        let data = include_bytes!("action.ttf");
+        let mut count = 0;
+        !AddFontMemResourceEx(data.as_ptr().cast(), data.len() as u32, null(), &mut count)
+            .is_null()
+            && count > 0
+    }) {
+        w!("SZU Action")
+    } else {
+        face
+    };
+    let fonts = [(14, face, 400), (15, face, 400), (20, face, 400), (15, action, 600)].map(|(size, face, weight)| {
         CreateFontW(
             -px(size, dpi),
             0,
@@ -283,9 +308,9 @@ unsafe fn resize(h: HWND, dpi: u32, pos: Option<RECT>) {
             DEFAULT_CHARSET as _,
             0,
             0,
-            CLEARTYPE_QUALITY as _,
+            ANTIALIASED_QUALITY as _,
             0,
-            w!("Microsoft YaHei UI"),
+            face,
         )
     });
     let old = FONTS.replace(fonts);
@@ -409,8 +434,8 @@ unsafe fn layout(h: HWND, dpi: u32) {
         label(id + 10, "—", 129, y, 230, 22, 2, 0);
     }
     label(117, "", 163, 14, 209, 24, 2, 0);
-    button(EXIT_APP, "退出程序", 12, 369, 108, 36);
-    button(RESTART, "重新运行", 140, 369, 112, 36);
+    button(EXIT_APP, "退出程序", 12, 369, 116, 36);
+    button(RESTART, "重新运行", 136, 369, 116, 36);
     button(CHECK, "立即检测", 260, 369, 116, 36);
     for (i, text) in [
         "校园卡账号",
@@ -443,8 +468,8 @@ unsafe fn layout(h: HWND, dpi: u32) {
     combo(DEVICE, 208);
     edit(INTERVAL, 247, ES_NUMBER, 5);
     checkbox(STARTUP, "开机自启动", 281);
-    button(ADVANCED, "高级设置  ›", 18, 310, 110, 28);
-    button(BACK, "‹  返回设置", 18, 55, 110, 30);
+    button(ADVANCED, "高级设置  ›", 25, 375, 99, 36);
+    button(BACK, "‹  返回设置", 25, 55, 110, 30);
     checkbox(SPLIT, "教学区使用独立账号", 93);
     for (i, text) in [
         "教学区账号",
@@ -476,9 +501,9 @@ unsafe fn layout(h: HWND, dpi: u32) {
     combo(NET, 218);
     combo(TNET, 257);
     edit(UA, 296, 0, 512);
-    label(ERROR, "", 24, 340, 343, 35, 0, 0);
-    button(CANCEL, "取消", 136, 377, 94, 34);
-    button(SAVE, "保存并应用", 240, 377, 123, 34);
+    label(ERROR, "", 25, 338, 338, 35, 0, 0);
+    button(CANCEL, "取消", 133, 375, 96, 36);
+    button(SAVE, "保存并应用", 239, 375, 124, 36);
 }
 unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
     let id = d.CtlID as i32;
@@ -511,7 +536,31 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
             c.field
         };
         SetDCBrushColor(dc, color);
-        RoundRect(dc, 0, 0, r.right + 1, r.bottom + 1, p(12), p(12));
+        FillRect(dc, &r, bg);
+        // Blend only the four corners against the panel background.
+        let radius = p(6);
+        for y in 0..radius {
+            for x in 0..radius {
+                let dx = (radius - x) as f32 - 0.5;
+                let dy = (radius - y) as f32 - 0.5;
+                let coverage = radius as f32 + 0.5 - (dx * dx + dy * dy).sqrt();
+                if coverage >= 1.0 {
+                    continue;
+                }
+                let alpha = (coverage.max(0.0) * 255.0).round() as u32;
+                let mut pixel = 0;
+                for shift in [0, 8, 16] {
+                    let fg = (color >> shift) & 255;
+                    let bg = (c.base >> shift) & 255;
+                    pixel |= ((fg * alpha + bg * (255 - alpha) + 127) / 255) << shift;
+                }
+                for xx in [x, r.right - 1 - x] {
+                    for yy in [y, r.bottom - 1 - y] {
+                        SetPixelV(dc, xx, yy, pixel);
+                    }
+                }
+            }
+        }
     }
     if id == active {
         SetDCBrushColor(dc, c.accent);
@@ -526,7 +575,8 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
             p(3),
         );
     }
-    let font = SelectObject(dc, FONTS.get()[usize::from(id == active || main)]);
+    let index = if id == SAVE { 3 } else { usize::from(id == active || main) };
+    let font = SelectObject(dc, FONTS.get()[index]);
     SetBkMode(dc, TRANSPARENT as _);
     SetTextColor(
         dc,
@@ -542,13 +592,14 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
             c.text
         },
     );
+    let align = if matches!(id, ADVANCED | BACK) { DT_LEFT } else { DT_CENTER };
     let text = wide(&value(id));
     DrawTextW(
         dc,
         text.as_ptr(),
         -1,
         &mut r,
-        DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
+        DT_SINGLELINE | align | DT_VCENTER | DT_NOPREFIX,
     );
     if d.itemState & ODS_FOCUS != 0
         && SendMessageW(WINDOW.get(), WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS as isize == 0
@@ -1077,7 +1128,7 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             PAGE.set(BASE);
             DIRTY.set(false);
             DRAFT.replace(None);
-            for f in FONTS.replace([null_mut(); 3]) {
+            for f in FONTS.replace([null_mut(); 4]) {
                 if !f.is_null() {
                     DeleteObject(f);
                 }
