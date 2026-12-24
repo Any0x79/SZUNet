@@ -131,15 +131,24 @@ mod tray {
         d.szTip[..tip.len()].copy_from_slice(&tip);
         Shell_NotifyIconW(op, &d) != 0
     }
-    unsafe fn show(h: HWND) {
+    fn status_body() -> Vec<u16> {
         let s = TEXT.lock().unwrap().join("\n");
-        let body = wide(&format!("{}\n\n配置文件\n{}", s.trim(), path().display()));
+        wide(&format!(
+            "{:<40}\n\n配置文件\n{}",
+            s.trim(),
+            path().display()
+        ))
+    }
+    unsafe fn show(h: HWND) {
+        let body = status_body();
+        SetTimer(h, 4, 500, None);
         MessageBoxW(
             h,
             body.as_ptr(),
             w!("SZU Net · 运行状态"),
             MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
         );
+        KillTimer(h, 4);
     }
     unsafe fn menu(h: HWND) {
         let m = CreatePopupMenu();
@@ -205,6 +214,12 @@ mod tray {
                 _ => {}
             },
             STATUS => show(h),
+            WM_TIMER if w == 4 => {
+                let dialog = FindWindowW(w!("#32770"), w!("SZU Net · 运行状态"));
+                if !dialog.is_null() && GetWindow(dialog, GW_OWNER) == h {
+                    SetDlgItemTextW(dialog, 65535, status_body().as_ptr());
+                }
+            }
             WM_TIMER if w == 3 => {
                 if changed() {
                     STOP.store(true, Ordering::Release);

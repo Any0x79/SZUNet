@@ -165,6 +165,14 @@ impl Session<'_> {
         Err(BAD)
     }
     fn cycle(&self, check: bool, paused: bool) -> R<&'static str> {
+        self.checked_cycle(check, paused, None)
+    }
+    fn checked_cycle(
+        &self,
+        check: bool,
+        paused: bool,
+        initial: Option<(bool, bool)>,
+    ) -> R<&'static str> {
         let c = self.c;
         if c.kind == "teaching" {
             if self.status()? {
@@ -175,7 +183,10 @@ impl Session<'_> {
                 };
             }
         } else {
-            let (online, captive) = self.probe()?;
+            let (online, captive) = match initial {
+                Some(v) => v,
+                None => self.probe()?,
+            };
             if online {
                 return Ok(ONLINE);
             }
@@ -241,42 +252,92 @@ pub fn run(
     // concurrently or overwrite a verified connection with another zone's error.
     if let [teaching, dorm] = profiles {
         let mut paused = [false; 2];
-        let mut backoff = 15;
-        let mut last = "";
-        while !stop.load(Ordering::Acquire) {
+        let attempt = move |paused: &mut [bool; 2], initial| {
             let mut result = Err(NO_NET);
             for (i, c) in [dorm, teaching].into_iter().enumerate() {
                 let Some(n) = network::select(c) else {
                     continue;
                 };
                 let session = Session { c, n: &n, stop };
-                let attempt = session.cycle(mode == Mode::Check, paused[i]);
-                if attempt == Err(STOP) || stop.load(Ordering::Acquire) {
-                    return 0;
+                let r = session.checked_cycle(
+                    mode == Mode::Check,
+                    paused[i],
+                    if i == 0 { initial } else { None },
+                );
+                if r.is_ok() || r == Err(STOP) || stop.load(Ordering::Acquire) {
+                    return r;
                 }
-                if attempt == Err(REJECT) {
+                if r == Err(REJECT) {
                     paused[i] = true;
                 }
-                if attempt.is_ok() {
-                    result = attempt;
-                    break;
-                }
-                if result == Err(NO_NET) || attempt == Err(REJECT) {
-                    result = attempt;
+                if result == Err(NO_NET) || r == Err(REJECT) {
+                    result = r;
                 }
             }
-            let msg = result.unwrap_or_else(|s| s);
-            if msg != last {
-                report("auto", msg);
-                last = msg;
-            }
-            if mode != Mode::Monitor {
-                return i32::from(result.is_err());
-            }
-            if pause(stop, delay(msg, dorm.interval, &mut backoff)).is_err() {
-                break;
-            }
+            result
+        };
+        if mode != Mode::Monitor {
+            let r = attempt(&mut paused, None);
+            report("auto", r.unwrap_or_else(|s| s));
+            return i32::from(r.is_err());
         }
+        // Probe on a clock independent of the one in-flight authentication job.
+        thread::scope(|scope| {
+            use std::time::Instant;
+            let period = Duration::from_secs(dorm.interval);
+            let mut next = Instant::now();
+            let mut job: Option<thread::ScopedJoinHandle<'_, ([bool; 2], R<&str>)>> = None;
+            let mut verified = false;
+            let mut last = "";
+            let mut emit = |msg: &'static str| {
+                if last != msg && msg != STOP {
+                    report("auto", msg);
+                    last = msg;
+                }
+            };
+            while !stop.load(Ordering::Acquire) {
+                if job.as_ref().is_some_and(|j| j.is_finished()) {
+                    let (flags, r) = job.take().unwrap().join().unwrap();
+                    paused = flags;
+                    if !verified {
+                        emit(r.unwrap_or_else(|s| s));
+                    }
+                }
+                if Instant::now() >= next {
+                    next += period;
+                    let probe = network::select(dorm)
+                        .or_else(|| network::select(teaching))
+                        .ok_or(NO_NET)
+                        .and_then(|n| {
+                            Session {
+                                c: dorm,
+                                n: &n,
+                                stop,
+                            }
+                            .probe()
+                        });
+                    verified = matches!(probe, Ok((true, _)));
+                    match probe {
+                        Ok((true, _)) => emit(ONLINE),
+                        Err(e) => emit(e),
+                        Ok(v) if job.is_none() => {
+                            emit(OFFLINE);
+                            let run = &attempt;
+                            job = Some(scope.spawn(move || {
+                                let mut flags = paused;
+                                let r = run(&mut flags, Some(v));
+                                (flags, r)
+                            }));
+                        }
+                        _ => {}
+                    }
+                    if next <= Instant::now() {
+                        next = Instant::now() + period;
+                    }
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
         return 0;
     }
     let Some(c) = profiles.first() else { return 2 };
