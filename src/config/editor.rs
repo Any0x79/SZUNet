@@ -42,7 +42,7 @@ impl Document {
         let fresh = !path.try_exists().map_err(|_| "无法访问配置文件")?;
         let raw = if fresh {
             #[cfg(windows)]
-            let template = format!("# 运行设置\r\n[general]\r\nprofile=auto\r\ninterval_seconds=180\r\nuser_agent={IPAD}\r\n\r\n[dorm]\r\ninterface=auto\r\n\r\n[teaching]\r\ninterface=auto\r\n");
+            let template = format!("# 运行设置\r\n[general]\r\nprofile=auto\r\ninterval_seconds=180\r\nuser_agent=\r\n\r\n[dorm]\r\ninterface=auto\r\n\r\n[teaching]\r\ninterface=auto\r\n");
             #[cfg(target_os = "linux")]
             let template = crate::linux::TEMPLATE.to_owned();
             Zeroizing::new(template)
@@ -248,6 +248,7 @@ fn first_save_is_private_and_conflict_safe() {
     let p = std::env::temp_dir().join(format!("szu-first-{}.ini", std::process::id()));
     let doc = Document::open(&p).unwrap();
     assert!(!p.exists());
+    assert!(doc.fields.ua.is_empty());
     let mut f = Document::open(&p).unwrap().fields;
     f.names[0] = "test".into();
     f.passwords[0] = Zeroizing::new("dummy-credential".into());

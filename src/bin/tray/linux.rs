@@ -22,7 +22,7 @@ use szu_net::{
 };
 
 enum Event {
-    Open(u32),
+    Open,
     Quit,
     TrayLost,
     Status(String, TrayState),
@@ -100,40 +100,11 @@ impl ksni::Tray for Icon {
         pixmaps(self.1)
     }
     fn activate(&mut self, _: i32, _: i32) {
-        let _ = self.0.send(Event::Open(0));
+        let _ = self.0.send(Event::Open);
     }
     fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
         let _ = self.0.send(Event::TrayLost);
         false
-    }
-    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::StandardItem;
-        vec![
-            StandardItem {
-                label: "运行状态".into(),
-                activate: Box::new(|s: &mut Self| {
-                    let _ = s.0.send(Event::Open(0));
-                }),
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
-                label: "编辑配置".into(),
-                activate: Box::new(|s: &mut Self| {
-                    let _ = s.0.send(Event::Open(1));
-                }),
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
-                label: "退出".into(),
-                activate: Box::new(|s: &mut Self| {
-                    let _ = s.0.send(Event::Quit);
-                }),
-                ..Default::default()
-            }
-            .into(),
-        ]
     }
 }
 
@@ -222,7 +193,14 @@ fn open(app: &Application, path: PathBuf) -> Result<(), &'static str> {
     );
     home.add(&status);
     home.add(&details);
+    let (tx, rx) = channel();
+    let restart_button = Button::with_label("重新运行");
+    let sender = tx.clone();
+    restart_button.connect_clicked(move |_| {
+        let _ = sender.send(Event::Apply);
+    });
     home.add(&check);
+    home.add(&restart_button);
     home.add(&quit);
     home.pack_end(&note, true, true, 0);
     let error = Label::new(None);
@@ -232,7 +210,6 @@ fn open(app: &Application, path: PathBuf) -> Result<(), &'static str> {
     settings.add(&form.grid);
     settings.add(&error);
     settings.add(&save);
-    let (tx, rx) = channel();
     let icon = Icon(tx.clone(), TrayState::Offline).spawn().ok();
     let can_hide = Rc::new(Cell::new(icon.is_some()));
     let mut shown = TrayState::Offline;
@@ -326,8 +303,8 @@ fn open(app: &Application, path: PathBuf) -> Result<(), &'static str> {
         }
         for event in rx.try_iter() {
             match event {
-                Event::Open(i) => {
-                    tabs.set_current_page(Some(i));
+                Event::Open => {
+                    tabs.set_current_page(Some(0));
                     win.present();
                 }
                 Event::Quit => {

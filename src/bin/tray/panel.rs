@@ -154,7 +154,7 @@ const DEVICES:[(&str,&str);4]=[
     ("iPad",IPAD),
     ("电脑","Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
     ("安卓","Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"),
-    ("程序默认",""),
+    ("系统默认",""),
 ];
 const CUSTOM: usize = DEVICES.len();
 fn device_index(ua: &str) -> usize {
@@ -167,6 +167,8 @@ fn device_index(ua: &str) -> usize {
 const STATUS_TAB: i32 = 10;
 const SETTINGS: i32 = 11;
 const CHECK: i32 = 120;
+const RESTART: i32 = 121;
+const EXIT_APP: i32 = 122;
 const USER: i32 = 201;
 const PASS: i32 = 202;
 const MODE: i32 = 203;
@@ -406,8 +408,10 @@ unsafe fn layout(h: HWND, dpi: u32) {
         label(id, name, 28, y, 93, 22, 0, 0);
         label(id + 10, "—", 129, y, 230, 22, 2, 0);
     }
-    button(CHECK, "立即检测", 237, 369, 139, 36);
-    label(117, "", 19, 378, 208, 24, 0, 0);
+    label(117, "", 163, 14, 209, 24, 2, 0);
+    button(EXIT_APP, "退出程序", 12, 369, 108, 36);
+    button(RESTART, "重新运行", 140, 369, 112, 36);
+    button(CHECK, "立即检测", 260, 369, 116, 36);
     for (i, text) in [
         "校园卡账号",
         "密码",
@@ -496,7 +500,7 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
     SetDCBrushColor(dc, c.base);
     FillRect(dc, &r, bg);
     let enabled = IsWindowEnabled(h) != 0;
-    if main || id == CANCEL || pressed {
+    if main || matches!(id, CANCEL | RESTART | EXIT_APP) || pressed {
         let color = if !enabled {
             c.card
         } else if pressed {
@@ -715,19 +719,6 @@ unsafe fn reload_form() {
     DIRTY.set(false);
     LOADING.set(false);
 }
-pub(super) unsafe fn sync_startup() {
-    if WINDOW.get().is_null() {
-        return;
-    }
-    if let Ok(v) = startup(false) {
-        tick(STARTUP, v);
-        DRAFT.with_borrow_mut(|d| {
-            if let Some(d) = d {
-                d.start = Some(v)
-            }
-        });
-    }
-}
 unsafe fn form_save() -> Result<bool, &'static str> {
     let ua = match DEVICES.get(choice(DEVICE)) {
         Some((_, ua)) => (*ua).to_owned(),
@@ -912,6 +903,12 @@ unsafe fn command(id: i32, code: u32) {
         STATUS_TAB => switch(BASE),
         SETTINGS | BACK => switch(FORM),
         ADVANCED => switch(EXTRA),
+        EXIT_APP => {
+            PostMessageW(HOST.get(), WM_CLOSE, 0, 0);
+        }
+        RESTART => {
+            PostMessageW(HOST.get(), RESTART_MONITOR, 0, 0);
+        }
         CHECK => {
             manual();
             refresh();
@@ -1126,6 +1123,7 @@ pub(super) unsafe fn verify_panel() {
         assert_eq!(device_index(ua), i);
     }
     assert_eq!(device_index("custom/1"), CUSTOM);
+    assert_eq!(device_index(""), 3);
     assert!(DEVICES[1].1.contains("Windows NT") && DEVICES[2].1.contains("Android"));
     for dpi in [96, 120, 144] {
         resize(h, dpi, None);

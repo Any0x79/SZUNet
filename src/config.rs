@@ -204,6 +204,29 @@ fn entries(text: &str) -> R<HashMap<(&str, &str), &str>> {
     }
     Ok(map)
 }
+fn default_ua() -> String {
+    #[cfg(windows)]
+    {
+        #[link(name = "urlmon")]
+        extern "system" {
+            fn ObtainUserAgentString(option: u32, buf: *mut u8, size: *mut u32) -> i32;
+        }
+        let mut buf = [0u8; 513];
+        let mut size = buf.len() as u32;
+        // URLMon writes a NUL-terminated ANSI string; only accept printable HTTP bytes.
+        if unsafe { ObtainUserAgentString(0, buf.as_mut_ptr(), &mut size) } == 0 {
+            if let Ok(ua) = std::ffi::CStr::from_bytes_until_nul(&buf) {
+                let bytes = ua.to_bytes();
+                if !bytes.is_empty() && bytes.iter().all(|b| (32..127).contains(b)) {
+                    return ua.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+    format!("SZU-Net/{} ({}; {})", env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS, std::env::consts::ARCH)
+}
+
 fn parse(text: &str, profile: Option<&str>, interval: Option<u64>) -> R<Vec<Config>> {
     let map = entries(text)?;
     let get = |g, k| map.get(&(g, k)).copied();
@@ -231,12 +254,7 @@ fn parse(text: &str, profile: Option<&str>, interval: Option<u64>) -> R<Vec<Conf
         return Err("门户地址须为 HTTPS 或私网 IPv4 HTTP 路径");
     }
     let ua = match get("general", "user_agent").unwrap_or("") {
-        "" => format!(
-            "SZU-Net/{} ({}; {})",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        ),
+        "" => default_ua(),
         v => v.to_owned(),
     };
     if ua.len() > 512 || !ua.bytes().all(|x| (32..127).contains(&x)) {
@@ -304,7 +322,8 @@ mod tests {
         for _ in 0..2 {
             let c = load(&p, None, None).unwrap();
             assert_eq!(c[0].pass.as_str(), "a=b#c");
-            assert!(c[0].ua.starts_with("SZU-Net/"));
+            assert_eq!(c[0].ua, default_ua());
+            assert!(!c[0].ua.is_empty());
             assert_eq!(c[0].interface, "auto");
         }
         #[cfg(windows)]

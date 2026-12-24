@@ -13,7 +13,7 @@ pub const TEMPLATE: &str = "\
 [general]
 profile=auto
 interval_seconds=180
-user_agent=Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1
+user_agent=
 
 [dorm]
 username=

@@ -39,6 +39,10 @@ mod tray {
     };
     use winreg::{enums::*, RegKey};
     const CALLBACK: u32 = WM_APP + 1;
+    thread_local! {
+        static HOST: std::cell::Cell<HWND> = const { std::cell::Cell::new(null_mut()) };
+    }
+    const RESTART_MONITOR: u32 = WM_APP + 4;
     const STATUS: u32 = WM_APP + 3;
     const CLASS: *const u16 = w!("SzuNetTrayWindow");
     const TITLE: *const u16 = w!("SZU Net");
@@ -138,62 +142,17 @@ mod tray {
         }
         ok
     }
-    unsafe fn menu(h: HWND) {
-        let m = CreatePopupMenu();
-        if m.is_null() {
-            return;
-        }
-        let flags = match startup(false) {
-            Ok(true) => MF_CHECKED,
-            Ok(false) => 0,
-            Err(_) => MF_GRAYED,
-        };
-        for (i, s) in ["编辑配置", "重新运行", "开机自启动", "退出"]
-            .iter()
-            .enumerate()
-        {
-            AppendMenuW(
-                m,
-                MF_STRING | if i == 2 { flags } else { 0 },
-                i + 2,
-                wide(s).as_ptr(),
-            );
-        }
-        let mut pt = zeroed();
-        GetCursorPos(&mut pt);
-        SetForegroundWindow(h);
-        let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, null());
-        DestroyMenu(m);
-        PostMessageW(h, WM_NULL, 0, 0);
-        match id {
-            2 => panel::open(true),
-            3 => {
-                STOP.store(true, Ordering::Release);
-                SetTimer(h, 2, 200, None);
-            }
-            4 => {
-                if startup(true).is_err() {
-                    MessageBoxW(h, w!("无法更新开机自启动设置"), TITLE, MB_ICONERROR);
-                } else {
-                    panel::sync_startup();
-                }
-            }
-            5 => {
-                if panel::close() {
-                    DestroyWindow(h);
-                }
-            }
-            _ => {}
-        }
-    }
     unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         match msg {
             CALLBACK => match l as u32 {
                 WM_LBUTTONUP => panel::open(false),
-                WM_RBUTTONUP => menu(h),
                 _ => {}
             },
             STATUS => panel::open(false),
+            RESTART_MONITOR => {
+                STOP.store(true, Ordering::Release);
+                SetTimer(h, 2, 200, None);
+            }
             WM_TIMER if w == 3 => {
                 if SHOWN.load(Ordering::Relaxed) != panel::state() as u32 {
                     icon(h, NIM_MODIFY);
@@ -317,6 +276,7 @@ mod tray {
             if h.is_null() {
                 return;
             }
+            HOST.set(h);
             if !icon(h, NIM_ADD) {
                 SetTimer(h, 1, 2000, None);
             }
