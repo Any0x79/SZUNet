@@ -31,6 +31,19 @@ fn main() {
             if let Ok(dir) = std::env::var("SZU_RC_DIR") {
                 resource.set_toolkit_path(&dir);
             }
+            // Make CI binaries traceable from Explorer's Details tab.
+            println!("cargo:rerun-if-env-changed=SZU_BUILD_URL");
+            println!("cargo:rerun-if-env-changed=SZU_SOURCE_URL");
+            if let (Ok(run), Ok(source)) = (
+                std::env::var("SZU_BUILD_URL"),
+                std::env::var("SZU_SOURCE_URL"),
+            ) {
+                resource
+                    .set("ProductName", "SZU Net")
+                    .set("FileDescription", "SZU Net - Shenzhen University Campus Network Client")
+                    .set("Comments", &format!("Source: {source} | GitHub Actions: {run}"))
+                    .set("PrivateBuild", "Windows x64 / Rust MSVC / GitHub Actions");
+            }
             resource
                 .set_manifest(include_str!("src/app.manifest"))
                 .set_icon_with_id("src/tray.ico", "101")

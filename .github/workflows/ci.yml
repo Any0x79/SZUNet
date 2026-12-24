@@ -25,12 +25,18 @@ jobs:
       - run: rustup update stable --no-self-update
       - run: cargo +stable test --locked --all-features
       - run: cargo +stable build --locked --release --all-features
+        env:
+          SZU_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+          SZU_BUILD_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       - name: Stage Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           mkdir stage
           Copy-Item target/release/szu-net-tray.exe stage/SZU-Net.exe
+          $bytes = (Get-Item stage/SZU-Net.exe).Length
+          Write-Host "SZU-Net.exe: $bytes bytes"
+          if ($bytes -ne 666KB) { throw "Expected 681984 bytes, got $bytes. Check toolchain and resources." }
           mkdir stage/cli
           Copy-Item target/release/szu-net.exe stage/cli/
           Copy-Item config.ini,README.md,LICENSE,THIRD_PARTY_NOTICES.md stage/
