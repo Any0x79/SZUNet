@@ -89,7 +89,8 @@ std::string with_query(const std::string& url, const Params& params) {
     return out;
 }
 
-CurlHttp::CurlHttp(std::function<bool()> stopped) : stopped_(std::move(stopped)) {
+CurlHttp::CurlHttp(std::function<bool()> stopped, std::string user_agent)
+    : stopped_(std::move(stopped)), user_agent_(std::move(user_agent)) {
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) throw std::runtime_error("Cannot initialize libcurl");
 }
 CurlHttp::~CurlHttp() { curl_global_cleanup(); }
@@ -133,7 +134,7 @@ Reply CurlHttp::perform(const Network& net, std::string url, bool connect_only, 
           opt(CURLOPT_NOSIGNAL, 1L) && opt(CURLOPT_HTTPHEADER, headers.get()) &&
           opt(CURLOPT_WRITEFUNCTION, write_body) && opt(CURLOPT_WRITEDATA, &result.body) &&
           opt(CURLOPT_CONNECT_ONLY, connect_only ? 1L : 0L) &&
-          opt(CURLOPT_USERAGENT, "szu-net-cli/0.1") &&
+          opt(CURLOPT_USERAGENT, user_agent_.c_str()) &&
           opt(CURLOPT_NOPROGRESS, 0L) && opt(CURLOPT_XFERINFODATA, &stopped_) &&
           opt(CURLOPT_XFERINFOFUNCTION, cancelled)))
         return {0, {}, {}, TransportError::network};

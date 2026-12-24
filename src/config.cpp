@@ -106,7 +106,7 @@ std::vector<Config> read_config(const std::filesystem::path& path, std::optional
 
     std::map<std::pair<std::string, std::string>, std::string> values;
     const std::map<std::string, std::vector<std::string>> allowed{
-        {"general", {"profile", "interval_seconds"}},
+        {"general", {"profile", "interval_seconds", "user_agent"}},
         {"teaching", {"username", "password", "interface", "gateway_ipv4", "ac_id"}},
         {"dorm", {"username", "password", "interface", "gateway_ipv4", "portal_url", "allow_insecure_http"}},
         {"probe", {"url", "expected_status", "expected_body"}}};
@@ -138,6 +138,10 @@ std::vector<Config> read_config(const std::filesystem::path& path, std::optional
     if (profile != "teaching" && profile != "dorm" && profile != "auto")
         throw std::runtime_error("profile must be auto, teaching, or dorm");
     if (profile_override) profile = profile_name(*profile_override);
+    c.user_agent = get("general", "user_agent", c.user_agent);
+    if (c.user_agent.empty() || c.user_agent.size() > 512 ||
+        std::any_of(c.user_agent.begin(), c.user_agent.end(), [](unsigned char ch) { return ch < 32 || ch > 126; }))
+        throw std::runtime_error("Invalid user_agent: expected 1-512 printable ASCII characters");
     c.interval = interval_override ? *interval_override : parse_interval(get("general", "interval_seconds", "180"));
 
     c.ac_id = std::to_string(number(get("teaching", "ac_id", c.ac_id), 1, 65535, "ac_id"));

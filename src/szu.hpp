@@ -23,6 +23,7 @@ struct Config {
     std::string dorm_portal = "http://172.30.255.42:801/eportal/portal/login/";
     bool allow_http = false;
     std::string probe_url = "http://www.msftconnecttest.com/connecttest.txt";
+    std::string user_agent = "szu-net-cli/0.1";
     int probe_status = 200;
     std::string probe_body = "Microsoft Connect Test";
 };
@@ -68,7 +69,7 @@ public:
 };
 class CurlHttp final : public Http {
 public:
-    explicit CurlHttp(std::function<bool()> stopped = {});
+    explicit CurlHttp(std::function<bool()> stopped = {}, std::string user_agent = "szu-net-cli/0.1");
     ~CurlHttp() override;
     CurlHttp(const CurlHttp&) = delete;
     CurlHttp& operator=(const CurlHttp&) = delete;
@@ -77,6 +78,7 @@ public:
 private:
     Reply perform(const Network&, std::string, bool connect_only, bool sensitive);
     std::function<bool()> stopped_;
+    std::string user_agent_;
 };
 
 Params srun_login_params(const Config&, const std::string& password,

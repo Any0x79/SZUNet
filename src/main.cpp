@@ -88,8 +88,8 @@ int run(const std::vector<std::filesystem::path>& args) {
     sigaction(SIGINT, &int_handler, nullptr);
     sigaction(SIGTERM, &int_handler, nullptr);
 #endif
-    szu::CurlHttp http(stopped);
     const auto profiles = szu::read_config(config, profile_override, interval_override);
+    szu::CurlHttp http(stopped, profiles.front().user_agent);
     if (mode == Mode::set_password) {
         if (profiles.size() != 1) throw std::runtime_error("Use --set-password with --profile teaching or dorm");
         auto password = szu::prompt_password();

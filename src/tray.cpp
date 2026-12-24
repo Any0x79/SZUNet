@@ -285,10 +285,10 @@ private:
         bool reading_config = false;
         try {
             const auto stopped = [this] { return stop_.load(); };
-            szu::CurlHttp http(stopped);
             reading_config = true;
             const auto profiles = szu::read_config(config_);
             reading_config = false;
+            szu::CurlHttp http(stopped, profiles.front().user_agent);
             set_status(profiles.size() == 1 ? L"正在监控校园网。" : L"正在等待两区的认证结果…");
             const int result = szu::run_profiles(profiles, http, szu::RunMode::monitor, stopped,
                 [this](szu::Profile profile, std::string_view message, bool error) {
