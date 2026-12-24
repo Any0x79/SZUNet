@@ -1,4 +1,4 @@
-//! Windows editor: preserve unedited INI lines, including comments and opaque secrets.
+//! Desktop editor: preserve unedited INI lines, including comments and opaque secrets.
 use super::*;
 
 pub const IPAD:&str="Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
@@ -25,16 +25,27 @@ fn sealed(value: &str) -> R<String> {
     if value.len() > 1024 || value.contains(['\0', '\r', '\n']) {
         return Err("密码过长或含换行符");
     }
-    Ok(format!(
+    #[cfg(windows)]
+    return Ok(format!(
         "dpapi:{}",
         hex::encode(protect(value.as_bytes(), true)?)
-    ))
+    ));
+    #[cfg(target_os = "linux")]
+    if value.starts_with("dpapi:") || value.trim() != value {
+        Err("Linux INI 不支持 dpapi: 前缀或首尾空格")
+    } else {
+        Ok(value.to_owned())
+    }
 }
 impl Document {
     pub fn open(path: &Path) -> R<Self> {
         let fresh = !path.try_exists().map_err(|_| "无法访问配置文件")?;
         let raw = if fresh {
-            Zeroizing::new(format!("# 运行设置\r\n[general]\r\nprofile=auto\r\ninterval_seconds=180\r\nuser_agent={IPAD}\r\n\r\n[dorm]\r\ninterface=auto\r\n\r\n[teaching]\r\ninterface=auto\r\n"))
+            #[cfg(windows)]
+            let template = format!("# 运行设置\r\n[general]\r\nprofile=auto\r\ninterval_seconds=180\r\nuser_agent={IPAD}\r\n\r\n[dorm]\r\ninterface=auto\r\n\r\n[teaching]\r\ninterface=auto\r\n");
+            #[cfg(target_os = "linux")]
+            let template = crate::linux::TEMPLATE.to_owned();
+            Zeroizing::new(template)
         } else {
             read_text(path)?
         };
@@ -214,12 +225,19 @@ fn preserves_and_merges() {
     let merged = Document::open(&p).unwrap();
     assert!(!merged.fields.split);
     f.names[0] = "new".into();
-    f.passwords[0] = Zeroizing::new("dpapi:new#secret".into());
+    let password = if cfg!(windows) {
+        "dpapi:new#secret"
+    } else {
+        "new#secret"
+    };
+    f.passwords[0] = Zeroizing::new(password.into());
     merged.save(&p, &f, 0).unwrap();
     let updated = Document::open(&p).unwrap();
-    assert!(!updated.fields.split && !updated.raw.contains("new#secret"));
+    assert!(!updated.fields.split);
+    #[cfg(windows)]
+    assert!(!updated.raw.contains("new#secret"));
     for c in load(&p, None, None).unwrap() {
-        assert_eq!(c.pass.as_str(), "dpapi:new#secret");
+        assert_eq!(c.pass.as_str(), password);
         assert_eq!(c.user, "new");
     }
     fs::remove_file(p).unwrap();
@@ -235,8 +253,16 @@ fn first_save_is_private_and_conflict_safe() {
     f.passwords[0] = Zeroizing::new("dummy-credential".into());
     doc.save(&p, &f, 0).unwrap();
     let original = fs::read_to_string(&p).unwrap();
-    assert_eq!(original.matches("password=dpapi:").count(), 2);
-    assert!(!original.contains("dummy-credential"));
+    #[cfg(windows)]
+    {
+        assert_eq!(original.matches("password=dpapi:").count(), 2);
+        assert!(!original.contains("dummy-credential"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(p.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
     assert_eq!(load(&p, None, None).unwrap().len(), 2);
     assert_eq!(doc.save(&p, &f, 0), Err(CONFLICT));
     let other = Document::open(&p).unwrap();

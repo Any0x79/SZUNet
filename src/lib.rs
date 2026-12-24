@@ -1,6 +1,8 @@
 mod auth;
 pub mod config;
 mod http;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod network;
 use auth::*;
 use config::Config;

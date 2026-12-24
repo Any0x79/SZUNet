@@ -67,7 +67,7 @@ fn secret(value: &str) -> R<Zeroizing<String>> {
                 .map_err(|_| "密码编码错误");
         }
         #[cfg(not(windows))]
-        return Err("DPAPI requires Windows");
+        return Err("无法读取 Windows DPAPI 密码，请在 Linux 上重新填写");
     }
     Ok(Zeroizing::new(value.to_owned()))
 }
@@ -154,8 +154,11 @@ pub fn load(path: &Path, profile: Option<&str>, interval: Option<u64>) -> R<Vec<
     Ok(configs)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", feature = "linux-desktop")))]
 pub mod editor;
+
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+use crate::linux::write_checked;
 
 fn read_text(path: &Path) -> R<Zeroizing<String>> {
     let mut text = Zeroizing::new(String::new());

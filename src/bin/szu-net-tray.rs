@@ -1,7 +1,15 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-#[cfg(not(windows))]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+#[path = "tray/linux.rs"]
+mod desktop;
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn main() {
-    eprintln!("Tray requires Windows. Use szu-net instead.")
+    desktop::start()
+}
+#[cfg(not(any(windows, all(target_os = "linux", feature = "linux-desktop"))))]
+fn main() {
+    eprintln!("请使用 szu-net 命令行，或在 Linux 上用 --features linux-desktop 构建桌面版。");
+    std::process::exit(2);
 }
 #[cfg(windows)]
 fn main() {

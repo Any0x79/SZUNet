@@ -2,7 +2,7 @@
 
 一千万以内最好的深圳大学校园网登录软件
 
-校园网认证工具，提供命令行和 Windows 托盘入口。教学办公区使用深澜 SRun，宿舍区使用 ePortal。
+校园网认证工具，提供命令行、Windows 托盘和可选的 Linux 桌面入口。教学办公区使用深澜 SRun，宿舍区使用 ePortal。
 支持 Windows 10/11 和 Linux，不支持 iOS。它只负责在**已经接入校园网络**后恢复认证；
 不控制网卡开关、Wi-Fi 连接或操作系统的代理设置。仅用于自己的校园网账号。
 
@@ -24,6 +24,40 @@ UA 不决定学校对接入设备的分类。上一个 C++ 版本：[d9463c1](ht
 - **高级设置**可选择两区网卡、启用教学区独立账号，或在设备类型选「自定义 UA」后编辑请求头。已保存的密码不回显，留空保持原密文。现有两区凭据不同时保留独立设置，合并时需确认使用哪一套。
 - **保存并应用**将改动写入同目录的 `config.ini`，新密码先经当前 Windows 用户的 DPAPI 加密。首次使用可通过设置创建文件。保留原注释和未展示的配置；底层地址等仍可在 INI 内修改。文件被其他编辑器更改时，请取消草稿再打开设置。仅切换开机自启动不会重启认证。
 - 如已通过「设置」保存配置，无需再手动编辑 INI。右键可直接重新运行或切换开机自启动。
+
+### Linux（开发分支）
+
+使用稳定版 Rust（1.89 或更高）。Ubuntu / Debian 构建桌面版：
+
+```sh
+sudo apt install build-essential pkg-config libssl-dev libgtk-3-dev
+cargo build --locked --release --features linux-desktop
+./target/release/szu-net-tray
+```
+
+首次启动在「设置」填入自己的账号密码，点击「保存并应用」开始监控。使用系统 GTK 3 主题。
+支持 StatusNotifierItem 的桌面可以从托盘打开窗口或退出；没有托盘时请最小化窗口，关闭即退出。
+默认配置在 `~/.config/szu-net/config.ini`（遵循 `XDG_CONFIG_HOME`）。**Linux 本地密码为明文**，
+程序新建的 INI 权限为 600。请勿复制 Windows 的 DPAPI 密文、上传私人配置或使用 sudo 运行程序。
+
+无图形环境时可省略 GTK 依赖，使用 `cargo build --locked --release --bin szu-net`。
+在首次配置时运行 `./target/release/szu-net --init` 创建空白模板，不会覆盖已存在的配置。
+CLI 优先读取 `--config` 指定文件，其次是当前目录的 config.ini，最后是用户配置。仓库根目录含空白模板，建议明确指定：
+
+```sh
+./target/release/szu-net --list-networks
+./target/release/szu-net --config "${XDG_CONFIG_HOME:-$HOME/.config}/szu-net/config.ini" --check
+```
+
+需要登录系统后后台运行时，可退出桌面程序，选用 systemd 用户服务（不要同时启动两个监控）：
+
+```sh
+install -Dm755 target/release/szu-net "$HOME/.local/bin/szu-net"
+install -Dm644 linux/szu-net.service "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/szu-net.service"
+systemctl --user daemon-reload
+systemctl --user enable --now szu-net.service
+# 停用：systemctl --user disable --now szu-net.service
+```
 
 ### 手动配置和命令行
 
