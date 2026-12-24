@@ -18,7 +18,6 @@ const RECOVERED: &str = "Authentication succeeded and Internet access recovered.
 const ACCEPTED: &str = "Campus portal accepted the authentication request.";
 const OFFLINE: &str = "Network is offline or requires authentication.";
 const REJECT: &str = "Credentials rejected. Login paused until reload.";
-const DISABLED: &str = "HTTP login disabled by configuration.";
 const MISSING: &str = "Set password and reload.";
 const STOP: &str = "Stopped.";
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -105,9 +104,6 @@ impl Session<'_> {
             return Err(MISSING);
         }
         if c.kind == "dorm" {
-            if c.portal.scheme() == "http" && !c.allow {
-                return Err(DISABLED);
-            }
             let v = self.json(
                 c.portal.clone(),
                 &[("user_account", &c.user), ("user_password", &c.pass)],
@@ -189,9 +185,6 @@ impl Session<'_> {
             if paused {
                 return Err(REJECT);
             }
-            if c.portal.scheme() == "http" && !c.allow {
-                return Err(DISABLED);
-            }
             if !captive {
                 pause(self.stop, 2)?;
                 let (online, captive) = self.probe()?;
@@ -225,7 +218,7 @@ impl Session<'_> {
 fn delay(msg: &str, normal: u64, backoff: &mut u64) -> u64 {
     if matches!(
         msg,
-        ONLINE | RECOVERED | ACCEPTED | DISABLED | REJECT | MISSING | NO_NET
+        ONLINE | RECOVERED | ACCEPTED | REJECT | MISSING | NO_NET
     ) {
         *backoff = 15;
         return if msg == NO_NET {

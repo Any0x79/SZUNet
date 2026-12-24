@@ -56,7 +56,6 @@ user_agent={ua}
 username=test
 password={password}
 portal_url={base}/login
-allow_insecure_http=true
 [probe]
 url={base}/check
 """, encoding="utf-8")

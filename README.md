@@ -39,8 +39,8 @@ Windows 发行包中双击 `SZU-Net.exe` 启动托盘程序。右键点击通知
 
 **宿舍区 HTTP：** 样例的 ePortal 地址来自
 [参考项目](https://github.com/Georgeupup/szu-network-guardian)，并非对当前校内配置的实测。
-如果有可信且证书有效的 HTTPS 入口，使用它。若只有 HTTP，确认接入正确校园网，并接受密码
-可被同一网络上的其他方截获的风险后，才在 `[dorm]` 中设置 `allow_insecure_http=true`。
+宿舍区默认允许向配置的私网 IPv4 门户发起 HTTP 登录，无需额外开关。旧版开关不再生效。
+HTTP 会明文传输密码，DPAPI 仅保护本地存储。请只在可信校园网运行，若有可信 HTTPS 入口请优先使用。
 网卡、网关及私网地址检查不能证明 HTTP 服务器身份。不要启用用于其他网站的重要密码。
 
 ### 单区检测与排查

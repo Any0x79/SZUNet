@@ -9,7 +9,6 @@ pub struct Config {
     pub interface: String,
     pub ac: String,
     pub portal: Url,
-    pub allow: bool,
     pub probe: Url,
     pub status: u16,
     pub body: String,
@@ -151,7 +150,7 @@ pub fn load(path: &Path, profile: Option<&str>, interval: Option<u64>) -> R<Vec<
         }
         let (k, v) = line.split_once('=').ok_or("INI 格式无效")?;
         let k = k.trim();
-        // Legacy gateway_ipv4 is accepted but never used to select a network.
+        // Legacy gateway_ipv4 and allow_insecure_http keys are accepted but ignored.
         if !matches!(
             (group, k),
             ("general", "profile" | "user_agent" | "interval_seconds")
@@ -241,10 +240,6 @@ pub fn load(path: &Path, profile: Option<&str>, interval: Option<u64>) -> R<Vec<
             portal: portal.clone(),
             ua: ua.clone(),
             interval: seconds,
-            allow: get("dorm", "allow_insecure_http")
-                .unwrap_or("false")
-                .parse()
-                .map_err(|_| "allow_insecure_http 无效")?,
             probe: url(
                 get("probe", "url").unwrap_or("http://www.msftconnecttest.com/connecttest.txt")
             )?,
