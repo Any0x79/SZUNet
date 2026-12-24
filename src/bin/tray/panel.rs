@@ -1,4 +1,5 @@
 //! Modeless Win32 panel. Only the UI thread owns native handles and drafts.
+mod theme;
 use super::*;
 use config::editor::{Document, Fields, IPAD};
 use std::{
@@ -9,6 +10,7 @@ use szu_net::{
     network::{self, Network},
     Activity,
 };
+use theme::colors;
 use windows_sys::Win32::{
     Graphics::Gdi::*,
     NetworkManagement::IpHelper::{ConvertInterfaceIndexToLuid, ConvertInterfaceLuidToAlias},
@@ -141,11 +143,21 @@ fn manual() {
 const PANEL: *const u16 = w!("SzuNetPanel");
 const W: i32 = 388;
 const H: i32 = 424;
-const WHITE: u32 = 0xffffff;
-const INK: u32 = 0x342820;
-const SUB: u32 = 0x786859;
-const BLUE: u32 = 0xb55f00;
-const SOFT: u32 = 0xfbf8f6;
+const THEME_REFRESH: u32 = WM_APP + 8;
+const DEVICES:[(&str,&str);4]=[
+    ("iPad",IPAD),
+    ("电脑","Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    ("安卓","Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"),
+    ("程序默认",""),
+];
+const CUSTOM: usize = DEVICES.len();
+fn device_index(ua: &str) -> usize {
+    DEVICES
+        .iter()
+        .position(|&(_, value)| value == ua)
+        .unwrap_or(CUSTOM)
+}
+
 const STATUS_TAB: i32 = 10;
 const SETTINGS: i32 = 11;
 const CHECK: i32 = 120;
@@ -183,7 +195,7 @@ thread_local! {
     static LOADING:Cell<bool>=const{Cell::new(false)};
     static DRAFT:RefCell<Option<Draft>>=const{RefCell::new(None)};
     static FONTS:Cell<[HFONT;3]>=const{Cell::new([null_mut();3])};
-    static COLOR:Cell<u32>=const{Cell::new(INK)};
+    static COLOR:Cell<u32>=const{Cell::new(0)};
 }
 unsafe fn item(id: i32) -> HWND {
     GetDlgItem(WINDOW.get(), id)
@@ -224,7 +236,7 @@ unsafe fn add(id: i32, s: &str) {
     send(id, CB_ADDSTRING, 0, wide(s).as_ptr() as _);
 }
 unsafe fn cue(id: i32, text: &str) {
-    send(id, EM_SETCUEBANNER, 1, wide(text).as_ptr() as _);
+    send(id, EM_SETCUEBANNER, 0, wide(text).as_ptr() as _);
 }
 fn px(n: i32, dpi: u32) -> i32 {
     (n * dpi as i32 + 48) / 96
@@ -290,13 +302,8 @@ unsafe fn layout(h: HWND, dpi: u32) {
                    font: usize| {
         let mut child = item(id);
         if child.is_null() {
-            let ex = if matches!(id, USER | PASS | INTERVAL | TUSER | TPASS | UA) {
-                WS_EX_CLIENTEDGE
-            } else {
-                0
-            };
             child = CreateWindowExW(
-                ex,
+                0,
                 class,
                 wide(text).as_ptr(),
                 WS_CHILD | style,
@@ -309,6 +316,11 @@ unsafe fn layout(h: HWND, dpi: u32) {
                 GetModuleHandleW(null()),
                 null(),
             );
+            if matches!(id, MODE | DEVICE | NET | TNET | STARTUP | SPLIT) {
+                SetWindowSubclass(child, Some(theme::face), 1, 0);
+            } else if matches!(id, PASS | TPASS | UA) {
+                SetWindowSubclass(child, Some(theme::hint), 2, 0);
+            }
         } else {
             MoveWindow(child, p(x), p(y), p(width), p(height), 1);
         }
@@ -336,10 +348,10 @@ unsafe fn layout(h: HWND, dpi: u32) {
             w!("EDIT"),
             "",
             WS_TABSTOP | (ES_AUTOHSCROLL | style) as u32,
-            133,
-            y,
-            230,
-            28,
+            137,
+            y + 4,
+            222,
+            20,
             0,
         );
         send(id, EM_SETLIMITTEXT, max, 0);
@@ -371,19 +383,25 @@ unsafe fn layout(h: HWND, dpi: u32) {
             0,
         )
     };
-    button(STATUS_TAB, "运行状态", 18, 5, 96, 42);
-    button(SETTINGS, "设置", 121, 5, 68, 42);
-    label(110, "", 15, 69, 358, 32, 1, 2);
-    label(116, "", 15, 106, 358, 41, 1, 0);
-    for (i, text) in ["登录模式", "网络接口", "IPv4 地址", "检测间隔", "上次检测"]
-        .iter()
+    button(STATUS_TAB, "运行状态", 10, 4, 86, 42);
+    button(SETTINGS, "设置", 99, 4, 56, 42);
+    label(110, "", 52, 74, 311, 29, 0, 2);
+    label(116, "", 30, 104, 332, 36, 0, 0);
+    for (i, name) in ["网络接口", "IPv4 地址"].iter().enumerate() {
+        let x = i as i32 * 186;
+        label(102 + i as i32, name, x + 40, 161, 138, 22, 0, 0);
+        label(112 + i as i32, "—", x + 25, 189, 155, 28, 0x4000, 1);
+    }
+    for (i, (id, name)) in [(101, "登录模式"), (104, "检测间隔"), (105, "上次检测")]
+        .into_iter()
         .enumerate()
     {
-        let y = 163 + 36 * i as i32;
-        label(101 + i as i32, text, 35, y, 90, 23, 0, 0);
-        label(111 + i as i32, "—", 130, y, 222, 23, 2 | 0x4000, 0);
+        let y = 246 + i as i32 * 37;
+        label(id, name, 28, y, 93, 22, 0, 0);
+        label(id + 10, "—", 129, y, 230, 22, 2, 0);
     }
-    button(CHECK, "立即检测", 123, 365, 142, 36);
+    button(CHECK, "立即检测", 237, 369, 139, 36);
+    label(117, "", 19, 378, 208, 24, 0, 0);
     for (i, text) in [
         "校园卡账号",
         "密码",
@@ -394,15 +412,28 @@ unsafe fn layout(h: HWND, dpi: u32) {
     .iter()
     .enumerate()
     {
-        label(211 + i as i32, text, 25, 73 + 43 * i as i32, 107, 23, 0, 0);
+        label(
+            211 + i as i32,
+            text,
+            25,
+            if i < 2 {
+                73 + 43 * i as i32
+            } else {
+                173 + 39 * (i as i32 - 2)
+            },
+            107,
+            23,
+            0,
+            0,
+        );
     }
     edit(USER, 69, 0, 253);
     edit(PASS, 112, ES_PASSWORD, 1024);
-    combo(MODE, 155);
-    combo(DEVICE, 198);
-    edit(INTERVAL, 241, ES_NUMBER, 5);
-    checkbox(STARTUP, "开机自启动", 280);
-    button(ADVANCED, "高级设置  ›", 18, 308, 110, 30);
+    combo(MODE, 169);
+    combo(DEVICE, 208);
+    edit(INTERVAL, 247, ES_NUMBER, 5);
+    checkbox(STARTUP, "开机自启动", 281);
+    button(ADVANCED, "高级设置  ›", 18, 310, 110, 28);
     button(BACK, "‹  返回设置", 18, 55, 110, 30);
     checkbox(SPLIT, "教学区使用独立账号", 93);
     for (i, text) in [
@@ -415,13 +446,26 @@ unsafe fn layout(h: HWND, dpi: u32) {
     .iter()
     .enumerate()
     {
-        label(311 + i as i32, text, 25, 133 + 42 * i as i32, 107, 23, 0, 0);
+        label(
+            311 + i as i32,
+            text,
+            25,
+            if i < 2 {
+                130 + 40 * i as i32
+            } else {
+                222 + 39 * (i as i32 - 2)
+            },
+            107,
+            23,
+            0,
+            0,
+        );
     }
-    edit(TUSER, 129, 0, 253);
-    edit(TPASS, 171, ES_PASSWORD, 1024);
-    combo(NET, 213);
-    combo(TNET, 255);
-    edit(UA, 297, 0, 512);
+    edit(TUSER, 126, 0, 253);
+    edit(TPASS, 166, ES_PASSWORD, 1024);
+    combo(NET, 218);
+    combo(TNET, 257);
+    edit(UA, 296, 0, 512);
     label(ERROR, "", 24, 340, 343, 35, 0, 0);
     button(CANCEL, "取消", 136, 377, 94, 34);
     button(SAVE, "保存并应用", 240, 377, 123, 34);
@@ -432,6 +476,7 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
     let dc = d.hDC;
     let mut r = d.rcItem;
     let p = |n| px(n, GetDpiForWindow(h));
+    let c = colors();
     let pressed = d.itemState & ODS_SELECTED != 0;
     let active = if PAGE.get() == BASE {
         STATUS_TAB
@@ -442,24 +487,24 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
     let bg = GetStockObject(DC_BRUSH);
     let previous = SelectObject(dc, bg);
     let pen = SelectObject(dc, GetStockObject(NULL_PEN));
-    SetDCBrushColor(dc, WHITE);
+    SetDCBrushColor(dc, c.base);
     FillRect(dc, &r, bg);
     let enabled = IsWindowEnabled(h) != 0;
     if main || id == CANCEL || pressed {
         let color = if !enabled {
-            0xe9e5e1
+            c.card
         } else if pressed {
-            0x924700
+            c.pressed
         } else if main {
-            BLUE
+            c.accent
         } else {
-            0xf3efeb
+            c.field
         };
         SetDCBrushColor(dc, color);
         RoundRect(dc, 0, 0, r.right + 1, r.bottom + 1, p(12), p(12));
     }
     if id == active {
-        SetDCBrushColor(dc, BLUE);
+        SetDCBrushColor(dc, c.accent);
         let mid = r.right / 2;
         RoundRect(
             dc,
@@ -476,13 +521,15 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
     SetTextColor(
         dc,
         if !enabled {
-            SUB
+            c.dim
         } else if main || pressed {
-            WHITE
-        } else if matches!(id, BACK | ADVANCED) || id == active {
-            BLUE
+            c.on_accent
+        } else if matches!(id, BACK | ADVANCED) {
+            c.accent
+        } else if matches!(id, STATUS_TAB | SETTINGS) && id != active {
+            c.dim
         } else {
-            INK
+            c.text
         },
     );
     let text = wide(&value(id));
@@ -503,43 +550,40 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
     SelectObject(dc, pen);
     SelectObject(dc, previous);
 }
-unsafe fn paint(h: HWND) {
-    let mut ps = zeroed();
-    let dc = BeginPaint(h, &mut ps);
-    let p = |n| px(n, GetDpiForWindow(h));
-    let bg = GetStockObject(DC_BRUSH);
-    let old = SelectObject(dc, bg);
-    let pen = SelectObject(dc, GetStockObject(NULL_PEN));
-    SetDCBrushColor(dc, WHITE);
-    FillRect(dc, &ps.rcPaint, bg);
-    SetDCBrushColor(dc, 0xeeeae6);
-    Rectangle(dc, 0, p(47), p(W), p(47) + 2);
-    if PAGE.get() == BASE {
-        SetDCBrushColor(dc, SOFT);
-        RoundRect(dc, p(18), p(146), p(W - 18), p(342), p(18), p(18));
-    }
-    SelectObject(dc, old);
-    SelectObject(dc, pen);
-    EndPaint(h, &ps);
-}
-
 unsafe fn refresh() {
     if PAGE.get() != BASE {
         return;
     }
     let s = SNAP.lock().unwrap();
+    let c = colors();
     let (title, desc, color) = if s.error {
-        ("配置需要修改", s.message.as_str(), 0x2828b8)
+        ("配置需要修改", s.message.as_str(), c.bad)
     } else if s.busy {
-        ("正在认证", "等待认证结果并验证外网连接", BLUE)
+        ("正在认证", "等待认证结果并验证外网连接", c.accent)
     } else if s.checking || s.message.is_empty() {
-        ("正在检测校园网", "正在检查外网连接", BLUE)
+        ("正在检测校园网", "正在检查外网连接", c.accent)
     } else if s.online {
-        ("校园网已连接", "网络正常，正在后台监控", 0x467c0b)
+        ("校园网已连接", "外网连接正常", c.ok)
     } else {
-        ("尚未连接", s.message.as_str(), 0x235aa4)
+        ("尚未连接", s.message.as_str(), c.warn)
     };
-    COLOR.set(color);
+    if COLOR.replace(color) != color {
+        InvalidateRect(WINDOW.get(), null(), 0);
+    }
+    set(
+        117,
+        if s.error {
+            "请检查设置"
+        } else if s.checking {
+            "正在检测…"
+        } else if s.busy {
+            "正在重新连接…"
+        } else if s.profiles.is_some() {
+            "后台监控已开启"
+        } else {
+            "正在读取配置…"
+        },
+    );
     set(110, title);
     set(116, desc);
     let show = |id, s: &str| set(id, if s.is_empty() { "—" } else { s });
@@ -585,18 +629,15 @@ unsafe fn load_form() -> Result<(), &'static str> {
     for v in ["自动模式", "宿舍区", "教学区"] {
         add(MODE, v)
     }
-    for v in ["iPad", "程序默认", "自定义 UA"] {
-        add(DEVICE, v)
+    for (name, _) in DEVICES {
+        add(DEVICE, name)
     }
+    add(DEVICE, "自定义 UA");
     choose(MODE, f.mode);
-    let dev = match f.ua.as_str() {
-        IPAD => 0,
-        "" => 1,
-        _ => 2,
-    };
+    let dev = device_index(&f.ua);
     choose(DEVICE, dev);
-    set(UA, if dev == 2 { &f.ua } else { "" });
-    enable(UA, dev == 2);
+    set(UA, if dev == CUSTOM { &f.ua } else { "" });
+    enable(UA, dev == CUSTOM);
     cue(UA, "设备类型选择「自定义 UA」后填写");
     set(INTERVAL, &f.interval);
     tick(SPLIT, f.split);
@@ -682,9 +723,8 @@ pub(super) unsafe fn sync_startup() {
     }
 }
 unsafe fn form_save() -> Result<bool, &'static str> {
-    let ua = match choice(DEVICE) {
-        0 => IPAD.to_owned(),
-        1 => String::new(),
+    let ua = match DEVICES.get(choice(DEVICE)) {
+        Some((_, ua)) => (*ua).to_owned(),
         _ => {
             let v = value(UA).trim().to_owned();
             if v.is_empty() {
@@ -832,6 +872,11 @@ unsafe fn switch(page: usize) {
     }));
 }
 unsafe fn command(id: i32, code: u32) {
+    if matches!(id, USER | PASS | INTERVAL | TUSER | TPASS | UA)
+        && matches!(code, EN_SETFOCUS | EN_KILLFOCUS)
+    {
+        InvalidateRect(WINDOW.get(), null(), 0);
+    }
     if LOADING.get() {
         return;
     }
@@ -845,7 +890,7 @@ unsafe fn command(id: i32, code: u32) {
             split_click();
         }
         if id == DEVICE {
-            let custom = choice(DEVICE) == 2;
+            let custom = choice(DEVICE) == CUSTOM;
             enable(UA, custom);
             if custom {
                 switch(EXTRA);
@@ -946,6 +991,7 @@ pub(super) unsafe fn open(settings: bool) {
         LOADING.set(true);
         resize(h, GetDpiForWindow(h), None);
         LOADING.set(false);
+        theme::sync(h);
         SetTimer(h, 1, 400, None);
     }
     if IsWindowEnabled(h) == 0 {
@@ -983,7 +1029,12 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_CLOSE => {
             close();
         }
-        WM_PAINT => paint(h),
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+            PostMessageW(h, THEME_REFRESH, 0, 0);
+            return DefWindowProcW(h, msg, w, l);
+        }
+        THEME_REFRESH => theme::sync(h),
+        WM_PAINT => theme::surface(h),
         WM_ERASEBKGND => return 1,
         WM_DRAWITEM => {
             if l != 0 {
@@ -991,24 +1042,27 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             }
             return 1;
         }
-        WM_CTLCOLORSTATIC => {
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
+            let c = colors();
             let dc = w as HDC;
             let id = GetDlgCtrlID(l as HWND);
-            let bg = if matches!(id,101..=105|111..=115) {
-                SOFT
+            let field = matches!(id, USER | PASS | INTERVAL | TUSER | TPASS | UA);
+            let bg = if matches!(id, ERROR | 117) {
+                c.base
+            } else if field || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX {
+                c.field
             } else {
-                WHITE
+                c.card
             };
             let fg = match id {
                 110 => COLOR.get(),
-                ERROR => 0x2828b8,
-                101..=105 | 116 => SUB,
-                _ => INK,
+                ERROR => c.bad,
+                101..=105 | 116 | 117 => c.dim,
+                _ if IsWindowEnabled(l as HWND) == 0 => c.dim,
+                _ => c.text,
             };
             SetTextColor(dc, fg);
-            SetBkColor(dc, bg);
-            SetDCBrushColor(dc, bg);
-            return GetStockObject(DC_BRUSH) as _;
+            return theme::background(dc, bg) as _;
         }
         WM_DPICHANGED => {
             if WINDOW.get() == h && l != 0 {
@@ -1046,6 +1100,27 @@ pub(super) unsafe fn verify_panel() {
     switch(BASE);
     switch(FORM);
     assert_eq!(value(USER), "test-draft");
+    for dark in [false, true, false] {
+        theme::apply(h, dark);
+        assert_eq!(colors().base, if dark { 0x202020 } else { 0xf8f5f3 });
+        assert_eq!(value(USER), "test-draft");
+        assert!(DIRTY.get());
+    }
+    let before = colors().base;
+    SendMessageW(h, WM_SETTINGCHANGE, 0, 0);
+    let mut event: MSG = zeroed();
+    assert_ne!(
+        PeekMessageW(&mut event, h, THEME_REFRESH, THEME_REFRESH, PM_REMOVE),
+        0
+    );
+    DispatchMessageW(&event);
+    assert!(before == colors().base || colors().base == 0x202020);
+    assert_eq!(value(USER), "test-draft");
+    for (i, (_, ua)) in DEVICES.iter().enumerate() {
+        assert_eq!(device_index(ua), i);
+    }
+    assert_eq!(device_index("custom/1"), CUSTOM);
+    assert!(DEVICES[1].1.contains("Windows NT") && DEVICES[2].1.contains("Android"));
     for dpi in [96, 120, 144] {
         resize(h, dpi, None);
         let mut origin: POINT = zeroed();
