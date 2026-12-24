@@ -19,7 +19,8 @@ mod tray {
         },
         thread::{self, JoinHandle},
     };
-    use szu_net::{config, run, Mode};
+    mod panel;
+    use szu_net::{config, run_observed, Mode};
     use windows_sys::{
         core::w,
         Win32::{
@@ -37,7 +38,6 @@ mod tray {
     static STOP: AtomicBool = AtomicBool::new(false);
     static CREATED: AtomicU32 = AtomicU32::new(0);
     static WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
-    static TEXT: Mutex<[String; 2]> = Mutex::new([String::new(), String::new()]);
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
     }
@@ -61,32 +61,18 @@ mod tray {
     }
     fn launch() {
         STOP.store(false, Ordering::Release);
-        *TEXT.lock().unwrap() = ["正在读取配置…".into(), String::new()];
+        panel::reset();
         *WORKER.lock().unwrap() = Some(thread::spawn(|| {
             let result = config::load(path(), None, None);
             // Ignore the password encryption write performed during loading.
             *WATCH.lock().unwrap() = (stamp(), false);
             match result {
                 Ok(configs) => {
-                    *TEXT.lock().unwrap() = ["正在检测校园网…".into(), String::new()];
-                    run(&configs, Mode::Monitor, &STOP, |kind, msg| {
-                        let mut text = TEXT.lock().unwrap();
-                        if text[0] == "正在检测校园网…" {
-                            text[0].clear()
-                        }
-                        let (i, label) = if kind == "auto" {
-                            (0, "自动模式")
-                        } else if kind == "dorm" {
-                            (1, "宿舍区")
-                        } else {
-                            (0, "教学区")
-                        };
-                        text[i] = format!("{label}  {}", szu_net::status_zh(msg));
-                    });
+                    let configs = std::sync::Arc::new(configs);
+                    panel::started(configs.clone());
+                    run_observed(&configs, Mode::Monitor, &STOP, |_, _| {}, &panel::activity);
                 }
-                Err(e) => {
-                    TEXT.lock().unwrap()[0] = format!("配置错误：{e}\n保存配置后将自动重新运行。")
-                }
+                Err(e) => panel::failed(e),
             }
         }));
     }
@@ -131,25 +117,6 @@ mod tray {
         d.szTip[..tip.len()].copy_from_slice(&tip);
         Shell_NotifyIconW(op, &d) != 0
     }
-    fn status_body() -> Vec<u16> {
-        let s = TEXT.lock().unwrap().join("\n");
-        wide(&format!(
-            "{:<40}\n\n配置文件\n{}",
-            s.trim(),
-            path().display()
-        ))
-    }
-    unsafe fn show(h: HWND) {
-        let body = status_body();
-        SetTimer(h, 4, 500, None);
-        MessageBoxW(
-            h,
-            body.as_ptr(),
-            w!("SZU Net · 运行状态"),
-            MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
-        );
-        KillTimer(h, 4);
-    }
     unsafe fn menu(h: HWND) {
         let m = CreatePopupMenu();
         if m.is_null() {
@@ -178,19 +145,7 @@ mod tray {
         DestroyMenu(m);
         PostMessageW(h, WM_NULL, 0, 0);
         match id {
-            2 => {
-                let editor = std::env::var_os("SystemRoot")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-                    .join("System32/notepad.exe");
-                if std::process::Command::new(editor)
-                    .arg(path())
-                    .spawn()
-                    .is_err()
-                {
-                    MessageBoxW(h, w!("无法打开配置文件"), TITLE, MB_ICONERROR);
-                }
-            }
+            2 => panel::open(true),
             3 => {
                 STOP.store(true, Ordering::Release);
                 SetTimer(h, 2, 200, None);
@@ -198,10 +153,14 @@ mod tray {
             4 => {
                 if startup(true).is_err() {
                     MessageBoxW(h, w!("无法更新开机自启动设置"), TITLE, MB_ICONERROR);
+                } else {
+                    panel::sync_startup();
                 }
             }
             5 => {
-                DestroyWindow(h);
+                if panel::close() {
+                    DestroyWindow(h);
+                }
             }
             _ => {}
         }
@@ -209,17 +168,11 @@ mod tray {
     unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         match msg {
             CALLBACK => match l as u32 {
-                WM_LBUTTONUP => show(h),
+                WM_LBUTTONUP => panel::open(false),
                 WM_RBUTTONUP => menu(h),
                 _ => {}
             },
-            STATUS => show(h),
-            WM_TIMER if w == 4 => {
-                let dialog = FindWindowW(w!("#32770"), w!("SZU Net · 运行状态"));
-                if !dialog.is_null() && GetWindow(dialog, GW_OWNER) == h {
-                    SetDlgItemTextW(dialog, 65535, status_body().as_ptr());
-                }
-            }
+            STATUS => panel::open(false),
             WM_TIMER if w == 3 => {
                 if changed() {
                     STOP.store(true, Ordering::Release);
@@ -240,6 +193,11 @@ mod tray {
             WM_TIMER if w == 1 => {
                 if icon(h, NIM_ADD) {
                     KillTimer(h, 1);
+                }
+            }
+            WM_CLOSE => {
+                if panel::close() {
+                    DestroyWindow(h);
                 }
             }
             WM_DESTROY => {
@@ -278,7 +236,10 @@ mod tray {
         let mutex = wide(&format!("Local\\SzuTrayTest{}", std::process::id()));
         serve(dir.join("config.ini"), mutex.as_ptr());
         assert!(STOP.load(Ordering::Acquire));
-        assert!(TEXT.lock().unwrap()[0].contains("配置错误"));
+        assert!(panel::has_config_error());
+        unsafe {
+            panel::verify_panel();
+        }
         std::fs::write(path(), "invalid").unwrap();
         assert!(!changed());
         assert!(changed());
@@ -303,6 +264,7 @@ mod tray {
                 return;
             }
             let instance = GetModuleHandleW(null());
+            panel::register(instance);
             let mut wc: WNDCLASSW = zeroed();
             wc.lpfnWndProc = Some(proc);
             wc.hInstance = instance;
@@ -340,6 +302,9 @@ mod tray {
             assert_ne!(PostMessageW(h, WM_CLOSE, 0, 0), 0);
             let mut msg = zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                if panel::navigate(&msg) {
+                    continue;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

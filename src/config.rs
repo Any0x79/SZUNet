@@ -73,7 +73,6 @@ fn secret(value: &str) -> R<Zeroizing<String>> {
 }
 #[cfg(windows)]
 fn migrate(path: &Path, text: &str) -> R<()> {
-    use std::io::Write;
     let mut output = String::new();
     for line in text.split_inclusive('\n') {
         if let Some((left, right)) = line.split_once('=') {
@@ -92,7 +91,12 @@ fn migrate(path: &Path, text: &str) -> R<()> {
         }
         output.push_str(line);
     }
-    if output == text {
+    write_checked(path, Some(text), &output)
+}
+#[cfg(windows)]
+fn write_checked(path: &Path, text: Option<&str>, output: &str) -> R<()> {
+    use std::io::Write;
+    if Some(output) == text {
         return Ok(());
     }
     if output.len() > 65536 {
@@ -104,6 +108,21 @@ fn migrate(path: &Path, text: &str) -> R<()> {
         f.write_all(output.as_bytes())?;
         f.sync_all()?;
         drop(f);
+        let Some(text) = text else {
+            // First save: never overwrite a file created by a different editor.
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+            let wide = |p: &Path| {
+                p.as_os_str()
+                    .encode_wide()
+                    .chain(Some(0))
+                    .collect::<Vec<u16>>()
+            };
+            if unsafe { MoveFileW(wide(&tmp).as_ptr(), wide(path).as_ptr()) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            return Ok(());
+        };
         if Zeroizing::new(fs::read_to_string(path)?).as_str() != text {
             return Err(std::io::Error::other("changed"));
         }
@@ -128,6 +147,17 @@ fn url(s: &str) -> R<Url> {
     Ok(u)
 }
 pub fn load(path: &Path, profile: Option<&str>, interval: Option<u64>) -> R<Vec<Config>> {
+    let text = read_text(path)?;
+    let configs = parse(&text, profile, interval)?;
+    #[cfg(windows)]
+    migrate(path, &text)?;
+    Ok(configs)
+}
+
+#[cfg(windows)]
+pub mod editor;
+
+fn read_text(path: &Path) -> R<Zeroizing<String>> {
     let mut text = Zeroizing::new(String::new());
     fs::File::open(path)
         .and_then(|f| f.take(65537).read_to_string(&mut text))
@@ -135,6 +165,9 @@ pub fn load(path: &Path, profile: Option<&str>, interval: Option<u64>) -> R<Vec<
     if text.len() > 65536 || text.contains('\0') {
         return Err("INI 过大或包含空字符");
     }
+    Ok(text)
+}
+fn entries(text: &str) -> R<HashMap<(&str, &str), &str>> {
     let mut map = HashMap::new();
     let mut group = "";
     for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
@@ -166,6 +199,10 @@ pub fn load(path: &Path, profile: Option<&str>, interval: Option<u64>) -> R<Vec<
             return Err("未知或重复配置项");
         }
     }
+    Ok(map)
+}
+fn parse(text: &str, profile: Option<&str>, interval: Option<u64>) -> R<Vec<Config>> {
+    let map = entries(text)?;
     let get = |g, k| map.get(&(g, k)).copied();
     let mode = profile.unwrap_or(get("general", "profile").unwrap_or("teaching"));
     let seconds = match interval {
@@ -251,8 +288,6 @@ pub fn load(path: &Path, profile: Option<&str>, interval: Option<u64>) -> R<Vec<
     if configs.is_empty() {
         return Err("profile 无效");
     }
-    #[cfg(windows)]
-    migrate(path, &text)?;
     Ok(configs)
 }
 #[cfg(test)]

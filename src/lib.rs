@@ -26,7 +26,14 @@ pub enum Mode {
     Once,
     Check,
 }
+pub enum Activity<'a> {
+    Probe(&'a Network, &'static str),
+    Authenticating,
+    Finished(&'static str),
+}
+type Observer<'a> = dyn Fn(Activity<'_>) + Sync + 'a;
 struct Session<'a> {
+    notify: &'a Observer<'a>,
     c: &'a Config,
     n: &'a Network,
     stop: &'a AtomicBool,
@@ -88,6 +95,16 @@ impl Session<'_> {
         }
     }
     fn probe(&self) -> R<(bool, bool)> {
+        let result = self.probe_http();
+        let message = match result {
+            Ok((true, _)) => ONLINE,
+            Ok(_) => OFFLINE,
+            Err(e) => e,
+        };
+        (self.notify)(Activity::Probe(self.n, message));
+        result
+    }
+    fn probe_http(&self) -> R<(bool, bool)> {
         let c = self.c;
         let r = match self.request(c.probe.clone(), &[]) {
             Err(DOWN) => return Ok((false, false)),
@@ -213,6 +230,7 @@ impl Session<'_> {
         if paused {
             return Err(REJECT);
         }
+        (self.notify)(Activity::Authenticating);
         self.login()?;
         for secs in [2, 4, 8] {
             pause(self.stop, secs)?;
@@ -248,6 +266,37 @@ pub fn run(
     stop: &AtomicBool,
     report: impl Fn(&str, &str) + Sync,
 ) -> i32 {
+    run_observed(profiles, mode, stop, report, &|_| {})
+}
+/// One connectivity probe only. No portal requests, writes or credential submissions.
+pub fn check_access(profiles: &[Config]) -> R<(Network, &'static str)> {
+    let (c, n) = profiles
+        .iter()
+        .rev()
+        .find_map(|c| network::select(c).map(|n| (c, n)))
+        .ok_or(NO_NET)?;
+    let stop = AtomicBool::new(false);
+    let msg = match (Session {
+        c,
+        n: &n,
+        stop: &stop,
+        notify: &|_| {},
+    })
+    .probe_http()
+    {
+        Ok((true, _)) => ONLINE,
+        Ok(_) => OFFLINE,
+        Err(e) => e,
+    };
+    Ok((n, msg))
+}
+pub fn run_observed(
+    profiles: &[Config],
+    mode: Mode,
+    stop: &AtomicBool,
+    report: impl Fn(&str, &str) + Sync,
+    notify: &Observer<'_>,
+) -> i32 {
     // Auto has one monitor and one status. Never authenticate both zones
     // concurrently or overwrite a verified connection with another zone's error.
     if let [teaching, dorm] = profiles {
@@ -258,7 +307,12 @@ pub fn run(
                 let Some(n) = network::select(c) else {
                     continue;
                 };
-                let session = Session { c, n: &n, stop };
+                let session = Session {
+                    c,
+                    n: &n,
+                    stop,
+                    notify,
+                };
                 let r = session.checked_cycle(
                     mode == Mode::Check,
                     paused[i],
@@ -290,6 +344,7 @@ pub fn run(
             let mut verified = false;
             let mut last = "";
             let mut emit = |msg: &'static str| {
+                notify(Activity::Finished(msg));
                 if last != msg && msg != STOP {
                     report("auto", msg);
                     last = msg;
@@ -310,6 +365,7 @@ pub fn run(
                         .ok_or(NO_NET)
                         .and_then(|n| {
                             Session {
+                                notify,
                                 c: dorm,
                                 n: &n,
                                 stop,
@@ -348,7 +404,7 @@ pub fn run(
         let result = network::select(c)
             .as_ref()
             .ok_or(NO_NET)
-            .and_then(|n| Session { c, n, stop }.cycle(mode == Mode::Check, paused));
+            .and_then(|n| Session { c, n, stop, notify }.cycle(mode == Mode::Check, paused));
         let msg = result.unwrap_or_else(|s| s);
         if msg == STOP {
             break;
@@ -356,6 +412,7 @@ pub fn run(
         if msg == REJECT {
             paused = true
         }
+        notify(Activity::Finished(msg));
         if last != msg {
             report(c.kind, msg);
             last = msg
@@ -386,6 +443,12 @@ fn redirects() {
     assert!(!same_portal("http://10.1.1.1/eportal/login", &u));
 }
 
+pub fn no_network(msg: &str) -> bool {
+    msg == NO_NET
+}
+pub fn connected(msg: &str) -> bool {
+    matches!(msg, ONLINE | RECOVERED)
+}
 /// Tray strings are separate from the CLI output.
 pub fn status_zh(message: &str) -> &'static str {
     match message {
