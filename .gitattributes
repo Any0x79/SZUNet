@@ -1,6 +1,8 @@
 * text=auto
-*.cpp text eol=lf
-*.hpp text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+Cargo.lock text eol=lf
+*.ico binary
 *.ini text eol=lf
 *.yml text eol=lf
 *.sh text eol=lf

@@ -1,0 +1,317 @@
+mod auth;
+pub mod config;
+mod http;
+pub mod network;
+use auth::*;
+use config::Config;
+use http::*;
+use network::Network;
+use serde_json::Value;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
+};
+use url::Url;
+const ONLINE: &str = "Network is online.";
+const RECOVERED: &str = "Authentication succeeded and Internet access recovered.";
+const ACCEPTED: &str = "Campus portal accepted the authentication request.";
+const OFFLINE: &str = "Network is offline or requires authentication.";
+const REJECT: &str = "Credentials rejected. Login paused until reload.";
+const DISABLED: &str = "HTTP login disabled by configuration.";
+const MISSING: &str = "Set password and reload.";
+const STOP: &str = "Stopped.";
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub enum Mode {
+    Monitor,
+    Once,
+    Check,
+}
+struct Session<'a> {
+    c: &'a Config,
+    n: &'a Network,
+    stop: &'a AtomicBool,
+}
+fn pause(stop: &AtomicBool, seconds: u64) -> R<()> {
+    for _ in 0..seconds * 5 {
+        if stop.load(Ordering::Relaxed) {
+            return Err(STOP);
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
+fn teaching(path: &str) -> Url {
+    Url::parse(&format!("https://net.szu.edu.cn/cgi-bin/{path}")).unwrap()
+}
+fn same_portal(url: &str, portal: &Url) -> bool {
+    Url::parse(url).is_ok_and(|u| {
+        u.origin() == portal.origin()
+            && (u.path() == portal.path() || u.path().starts_with("/eportal/"))
+    })
+}
+fn success(v: &Value) -> bool {
+    ["error", "res"]
+        .iter()
+        .any(|k| field(v, k).eq_ignore_ascii_case("ok"))
+}
+impl Session<'_> {
+    fn request(&self, url: Url, args: &[(&str, &str)]) -> R<Reply> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(STOP);
+        }
+        http::get(self.n, &self.c.ua, url, args)
+    }
+    fn json(&self, url: Url, args: &[(&str, &str)]) -> R<Value> {
+        let r = self.request(url, args)?;
+        if !(200..300).contains(&r.code) {
+            return Err(DOWN);
+        }
+        let obj = object(&r.body, self.c.kind == "teaching").ok_or(BAD)?;
+        if rejected(&obj) {
+            return Err(REJECT);
+        }
+        Ok(obj)
+    }
+    fn status(&self) -> R<bool> {
+        let v = self.json(teaching("rad_user_info"), &[("callback", "_")])?;
+        if ["error", "res"]
+            .iter()
+            .any(|k| field(&v, k).eq_ignore_ascii_case("not_online_error"))
+        {
+            return Ok(false);
+        }
+        let user = field(&v, "user_name");
+        if success(&v) && (user.is_empty() || user == self.c.user) {
+            Ok(true)
+        } else {
+            Err(BAD)
+        }
+    }
+    fn probe(&self) -> R<(bool, bool)> {
+        let c = self.c;
+        let r = match self.request(c.probe.clone(), &[]) {
+            Err(DOWN) => return Ok((false, false)),
+            r => r?,
+        };
+        Ok((
+            r.code == c.status && r.body.trim() == c.body,
+            (300..400).contains(&r.code) && same_portal(&r.location, &c.portal),
+        ))
+    }
+    fn login(&self) -> R<&'static str> {
+        let c = self.c;
+        if c.pass.is_empty() {
+            return Err(MISSING);
+        }
+        if c.kind == "dorm" {
+            if c.portal.scheme() == "http" && !c.allow {
+                return Err(DISABLED);
+            }
+            let v = self.json(
+                c.portal.clone(),
+                &[("user_account", &c.user), ("user_password", &c.pass)],
+            )?;
+            if one(&v["result"])
+                || matches!(
+                    field(&v, "msg").to_ascii_lowercase().as_str(),
+                    "success" | "认证成功" | "登录成功" | "您已登录" | "already online"
+                )
+            {
+                return Ok(ACCEPTED);
+            }
+        } else {
+            let data = self.json(
+                teaching("get_challenge"),
+                &[("callback", "_"), ("username", &c.user), ("ip", "")],
+            )?;
+            let token = field(&data, "challenge");
+            let ip = field(&data, "client_ip");
+            if !matches!(
+                field(&data, "error").to_ascii_lowercase().as_str(),
+                "" | "ok"
+            ) || token.is_empty()
+                || token.len() > 256
+                || !token.bytes().all(|b| (33..=126).contains(&b))
+                || !ip
+                    .parse::<std::net::Ipv4Addr>()
+                    .is_ok_and(|v| !v.is_unspecified())
+            {
+                return Err(BAD);
+            }
+            let (pwd, info, sum) = srun(&c.user, &c.pass, token, ip, &c.ac);
+            let os = if cfg!(windows) { "Windows" } else { "Linux" };
+            let v = self.json(
+                teaching("srun_portal"),
+                &[
+                    ("callback", "_"),
+                    ("action", "login"),
+                    ("username", &c.user),
+                    ("password", &pwd),
+                    ("os", os),
+                    ("name", os),
+                    ("double_stack", "0"),
+                    ("info", &info),
+                    ("chksum", &sum),
+                    ("ac_id", &c.ac),
+                    ("ip", ip),
+                    ("n", "200"),
+                    ("type", "1"),
+                ],
+            )?;
+            if success(&v)
+                || one(&v["st"])
+                || field(&v, "error").eq_ignore_ascii_case("ip_already_online_error")
+            {
+                return Ok(ACCEPTED);
+            }
+        }
+        Err(BAD)
+    }
+    fn cycle(&self, check: bool, paused: bool) -> R<&'static str> {
+        let c = self.c;
+        if c.kind == "teaching" {
+            if self.status()? {
+                return if self.probe()?.0 {
+                    Ok(ONLINE)
+                } else {
+                    Err("Cannot verify Internet access. No login submitted.")
+                };
+            }
+        } else {
+            let (online, captive) = self.probe()?;
+            if online {
+                return Ok(ONLINE);
+            }
+            if check {
+                return Err(OFFLINE);
+            }
+            if paused {
+                return Err(REJECT);
+            }
+            if c.portal.scheme() == "http" && !c.allow {
+                return Err(DISABLED);
+            }
+            if !captive {
+                pause(self.stop, 2)?;
+                let (online, captive) = self.probe()?;
+                if online {
+                    return Ok(ONLINE);
+                }
+                if !captive {
+                    reachable(self.n, &c.portal)?
+                }
+            }
+        }
+        if check {
+            return Err(OFFLINE);
+        }
+        if paused {
+            return Err(REJECT);
+        }
+        self.login()?;
+        for secs in [2, 4, 8] {
+            pause(self.stop, secs)?;
+            if c.kind == "teaching" && !self.status()? {
+                continue;
+            }
+            if self.probe()?.0 {
+                return Ok(RECOVERED);
+            }
+        }
+        Err("Login accepted but Internet access has not recovered.")
+    }
+}
+fn delay(msg: &str, normal: u64, backoff: &mut u64) -> u64 {
+    if matches!(
+        msg,
+        ONLINE | RECOVERED | ACCEPTED | DISABLED | REJECT | MISSING | NO_NET
+    ) {
+        *backoff = 15;
+        return if msg == NO_NET {
+            normal.min(30)
+        } else {
+            normal
+        };
+    }
+    let d = *backoff;
+    *backoff = (2 * d).min(900);
+    d
+}
+pub fn run(
+    profiles: &[Config],
+    mode: Mode,
+    stop: &AtomicBool,
+    report: impl Fn(&str, &str) + Sync,
+) -> i32 {
+    let dual = profiles.len() == 2;
+    let shared = if dual && mode != Mode::Check {
+        profiles.iter().find_map(network::select)
+    } else {
+        None
+    };
+    let run_one = |c: &Config| {
+        let mut last = "";
+        let mut backoff = 15;
+        let mut paused = false;
+        while !stop.load(Ordering::Relaxed) {
+            let direct = dual && mode != Mode::Check;
+            let selected = if direct {
+                shared.clone()
+            } else {
+                network::select(c)
+            };
+            let result = selected.as_ref().ok_or(NO_NET).and_then(|n| {
+                let session = Session { c, n, stop };
+                if direct {
+                    session.login()
+                } else {
+                    session.cycle(mode == Mode::Check, paused)
+                }
+            });
+            let msg = result.unwrap_or_else(|s| s);
+            if msg == STOP {
+                break;
+            }
+            if msg == REJECT {
+                paused = true
+            }
+            if last != msg {
+                report(c.kind, msg);
+                last = msg
+            }
+            if dual || mode != Mode::Monitor {
+                return i32::from(result.is_err());
+            }
+            if pause(stop, delay(msg, c.interval, &mut backoff)).is_err() {
+                break;
+            }
+        }
+        0
+    };
+    match profiles {
+        [a, b] => thread::scope(|scope| {
+            let first = scope.spawn(|| run_one(a));
+            let second = run_one(b);
+            first.join().unwrap_or(2).min(second)
+        }),
+        [a] => run_one(a),
+        _ => 2,
+    }
+}
+#[test]
+fn retries() {
+    let mut d = 15;
+    for expected in [15, 30, 60, 120, 240, 480, 900, 900] {
+        assert_eq!(delay(DOWN, 60, &mut d), expected)
+    }
+    assert_eq!(delay(REJECT, 60, &mut d), 60);
+    assert_eq!(delay(NO_NET, 60, &mut d), 30);
+    assert_eq!(d, 15);
+}
+#[test]
+fn redirects() {
+    let u = Url::parse("http://10.1.1.1:801/eportal/login").unwrap();
+    assert!(same_portal("http://10.1.1.1:801/eportal/abc", &u));
+    assert!(!same_portal("http://10.1.1.1/eportal/login", &u));
+}

@@ -1,4 +1,4 @@
-# 深大校园网自动重连 · SZU Net CLI
+# 深大校园网自动重连 · SZU Net 2.0（Rust）
 
 一千万以内最好的深圳大学校园网登录软件
 
@@ -6,14 +6,21 @@
 支持 Windows 10/11 和 Linux，不支持 iOS。它只负责在**已经接入校园网络**后恢复认证；
 不控制网卡开关、Wi-Fi 连接或操作系统的代理设置。仅用于自己的校园网账号。
 
+## 从 C++ 版升级
+
+先从托盘退出旧程序，只用新版托盘 EXE 替换旧 EXE。**保留自己的 config.ini，不要用空白模板覆盖。**
+相同 Windows 用户和电脑可直接读取原版 DPAPI 密文。家庭目录或用户名下的私人配置不要放进 Git。
+仓库模板默认 iPad UA；留空时发送 SZU Net 版本、操作系统与架构，而非读取浏览器 UA。
+UA 不决定学校对接入设备的分类。上一个 C++ 版本：[d9463c1](https://github.com/Any0x79/szu-net-cli/tree/d9463c1757354a9cfa9672155d0a9f66beed4bc4)。
+
 ## 使用
 
-Windows 发行包中双击 `bin/szu-net-tray.exe` 启动托盘程序。右键点击通知区域中的 SZU Net 图标，
+Windows 发行包中双击 `SZU-Net.exe` 启动托盘程序。右键点击通知区域中的 SZU Net 图标，
 可查看运行状态、编辑同目录的 `config.ini`，或勾选开机自启动。保存配置后选择「重新运行」应用更改。
 自动模式完成一轮认证后，托盘继续保留最后的结果。启用开机自启动后，程序会在当前用户登录 Windows 时运行。
 
 1. 接入对应区域的校园 Wi-Fi 或有线网，在程序所在目录运行 `szu-net --list-networks`
-   （Windows：`.\szu-net.exe --list-networks`），记下校园网卡的 `interface` 和 `gateway_ipv4`。
+   （Windows：`.\cli\szu-net.exe --list-networks`），记下校园网卡的 `interface` 和 `gateway_ipv4`。
 2. 编辑随项目提供的 `config.ini`。设置 `profile=auto` 后，在 `[teaching]` 和 `[dorm]`
    分别填写 `username`、`password` 和 `gateway_ipv4`。账号按门户要求填写，
    包括必要的运营商后缀。自动模式使用当前已连接的任一配置校园网卡，直接并行启动两套认证。
@@ -50,58 +57,24 @@ Windows 发行包中双击 `bin/szu-net-tray.exe` 启动托盘程序。右键点
   遇到全局 TUN、Fake-IP 或门户证书验证失败时，先确认直连 DNS、路由、系统时间及信任链。
   不提供关闭证书校验的选项。不在日志输出凭据、请求地址或响应原文。
 
-## 构建与测试
+## Rust 构建与测试
 
-依赖：C++17、CMake ≥ 3.20、libcurl ≥ 7.85、OpenSSL ≥ 3、JsonCpp。
-
-Linux（Ubuntu 24.04）：
-
-```sh
-sudo apt install build-essential cmake ninja-build libcurl4-openssl-dev libssl-dev libjsoncpp-dev
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-ctest --test-dir build --output-on-failure
-./build/szu-net --help
-```
-
-Windows（[MSYS2 UCRT64](https://www.msys2.org/docs/environments/)，不需要 Visual Studio 或 vcpkg）：
-
-打开 **MSYS2 UCRT64** 终端。先执行 `pacman -Syu`；如果提示关闭终端，重新打开 UCRT64 后再执行一次。
-
-```bash
-pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,binutils,cmake,ninja,pkgconf,curl,openssl,jsoncpp}
-cmake -S . -B build-mingw -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build-mingw
-ctest --test-dir build-mingw --output-on-failure
-./build-mingw/szu-net.exe --help
-```
-
-如果要给没有安装 MSYS2 的机器使用，运行下面的命令整理发行目录，分发整个目录，不要单独复制 EXE。
-Windows 构建使用系统信任的 CA 证书，仍然校验 HTTPS 证书和主机名。
-
-```bash
-cmake --install build-mingw --prefix build-mingw/dist
-bash scripts/bundle-mingw-runtime.sh build-mingw/dist
-```
-
-测试使用模拟门户、虚拟等待和测试账号，不请求真实认证接口。校内实测请在两区分别测试：先观察
-已在线时不提交密码，再在门户手动注销，等待工具恢复认证；最后断开、接回 Wi-Fi，确认恢复
-链路后才重新登录。
-
-## 发到 GitHub
-
-在 GitHub 创建空仓库。提交的 `config.ini` 中，两区的 `username` 和 `password` 均应留空。
-若还没有提交，配置本机 Git 作者身份后，运行 `git diff --cached` 审核内容，
-再创建初始提交。然后添加自己的远程地址并推送 `main`：
+使用稳定版 Rust 和 Cargo。Windows x64 可用 MSVC + Windows SDK，或 GNU 工具链搭配
+MSYS2 UCRT64 的 GCC 和 windres。GNU 链接工具遇到中文路径问题时，将工具链与
+CARGO_TARGET_DIR 放到纯英文路径。Linux 需安装 pkg-config 和 libssl-dev。
 
 ```sh
-git remote add origin https://github.com/YOUR-USER/szu-net-cli.git
-git push -u origin main
+cargo test --locked
+cargo build --release --locked
 ```
 
-Actions 会运行两平台测试并上传构建产物，不自动发布 Release。Windows 产物由 MinGW-w64
-构建并包含所需 DLL；解压后保留 `bin/` 下的 EXE、DLL 和 `config.ini` 在同一目录。Linux 的 CI 产物基于
-Ubuntu 24.04 并动态链接依赖；如果通过 Actions ZIP 下载，可能需执行 `chmod +x bin/szu-net`。
-发布前在两区及两平台验证，并将验证过的包及许可证手动附到 Release。
+Windows 将 target/release/szu-net-tray.exe 改名为 SZU-Net.exe 与 config.ini 放在一起即可。
+命令行程序 target/release/szu-net.exe 是可选工具，请放在不同目录，以免 Windows 文件名冲突。
+Linux 使用 target/release/szu-net。Actions 构建两平台的产物，不自动创建 Release。
+
+可选集成测试（Python 3）：在受信任的私网运行
+`python tests/local_portal.py EXE LOCAL_IPV4 GATEWAY`，分别传入命令行程序路径、本机私网
+IPv4 和该网卡的网关。仅使用临时测试配置和模拟门户，验证只检查、认证恢复和拒绝处理。
+真实网络请先用 `--check`，手动注销后再验证断线重连。
 
 项目采用 [MIT](LICENSE)，移植及第三方归属见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
