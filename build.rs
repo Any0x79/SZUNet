@@ -7,7 +7,7 @@ fn main() {
         for n in ["online", "retry", "failed", "offline"] {
             println!("cargo:rerun-if-changed=src/{n}.ico");
         }
-        if cfg!(target_env = "gnu") {
+        if std::env::var("CARGO_CFG_TARGET_ENV").unwrap() == "gnu" {
             let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("tray.o");
             assert!(std::process::Command::new("windres")
                 .current_dir("src")
@@ -18,7 +18,20 @@ fn main() {
                 .success());
             println!("cargo:rustc-link-arg={}", out.display());
         } else {
-            winres::WindowsResource::new()
+            // Keep the VC runtime in the x64 GUI binary; Windows supplies the UCRT.
+            if std::env::var("TARGET").unwrap() == "x86_64-pc-windows-msvc"
+                && !std::env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default()
+                    .split(',').any(|feature| feature == "crt-static")
+            {
+                println!("cargo:rustc-link-arg-bin=szu-net-tray=libvcruntime.lib");
+                println!("cargo:rustc-link-arg-bin=szu-net-tray=/NODEFAULTLIB:vcruntime.lib");
+            }
+            println!("cargo:rerun-if-env-changed=SZU_RC_DIR");
+            let mut resource = winres::WindowsResource::new();
+            if let Ok(dir) = std::env::var("SZU_RC_DIR") {
+                resource.set_toolkit_path(&dir);
+            }
+            resource
                 .set_manifest(include_str!("src/app.manifest"))
                 .set_icon_with_id("src/tray.ico", "101")
                 .set_icon_with_id("src/online.ico", "102")
