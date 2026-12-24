@@ -1,4 +1,4 @@
-"""Opt-in local integration test: python tests/local_portal.py EXE LOCAL_IPV4 GATEWAY."""
+"""Opt-in local integration test: python tests/local_portal.py EXE LOCAL_IPV4."""
 import http.server
 import ipaddress
 from pathlib import Path
@@ -8,7 +8,7 @@ import tempfile
 import threading
 import urllib.parse
 
-exe, ip, gateway = sys.argv[1:]
+exe, ip = sys.argv[1:]
 assert ipaddress.IPv4Address(ip).is_private
 events = []
 ua = "SZU-Test/2.0"
@@ -55,7 +55,6 @@ user_agent={ua}
 [dorm]
 username=test
 password={password}
-gateway_ipv4={gateway}
 portal_url={base}/login
 allow_insecure_http=true
 [probe]

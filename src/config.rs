@@ -7,7 +7,6 @@ pub struct Config {
     pub user: String,
     pub pass: Zeroizing<String>,
     pub interface: String,
-    pub gateway: Ipv4Addr,
     pub ac: String,
     pub portal: Url,
     pub allow: bool,
@@ -152,6 +151,7 @@ pub fn load(path: &Path, profile: Option<&str>, interval: Option<u64>) -> R<Vec<
         }
         let (k, v) = line.split_once('=').ok_or("INI 格式无效")?;
         let k = k.trim();
+        // Legacy gateway_ipv4 is accepted but never used to select a network.
         if !matches!(
             (group, k),
             ("general", "profile" | "user_agent" | "interval_seconds")
@@ -216,10 +216,6 @@ pub fn load(path: &Path, profile: Option<&str>, interval: Option<u64>) -> R<Vec<
         if pass.len() > 1024 || pass.contains(['\0', '\r', '\n']) {
             return Err("密码无效");
         }
-        let gateway = get(kind, "gateway_ipv4")
-            .and_then(|s| s.parse::<Ipv4Addr>().ok())
-            .filter(|v| !v.is_unspecified())
-            .ok_or("请填写 gateway_ipv4")?;
         let interface = get(kind, "interface")
             .filter(|v| !v.is_empty())
             .unwrap_or("auto")
@@ -239,7 +235,6 @@ pub fn load(path: &Path, profile: Option<&str>, interval: Option<u64>) -> R<Vec<
             kind,
             user: user.into(),
             pass,
-            gateway,
             interface,
             status,
             ac,
@@ -271,7 +266,7 @@ mod tests {
     #[test]
     fn config_round_trip() {
         let p = std::env::temp_dir().join(format!("szu-{}-test.ini", std::process::id()));
-        let data="\u{feff}# 测试\r\n[general]\r\nprofile=dorm\r\nuser_agent=\r\n[dorm]\r\nusername=t\r\ngateway_ipv4=10.0.0.1\r\npassword = a=b#c\r\n";
+        let data="\u{feff}# 测试\r\n[general]\r\nprofile=dorm\r\nuser_agent=\r\n[dorm]\r\nusername=t\r\npassword = a=b#c\r\n";
         fs::write(&p, data).unwrap();
         for _ in 0..2 {
             let c = load(&p, None, None).unwrap();

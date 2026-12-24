@@ -19,17 +19,18 @@ Windows 发行包中双击 `SZU-Net.exe` 启动托盘程序。右键点击通知
 可查看运行状态、编辑同目录的 `config.ini`，或勾选开机自启动。保存配置后选择「重新运行」应用更改。
 自动模式完成一轮认证后，托盘继续保留最后的结果。启用开机自启动后，程序会在当前用户登录 Windows 时运行。
 
-1. 接入对应区域的校园 Wi-Fi 或有线网，在程序所在目录运行 `szu-net --list-networks`
-   （Windows：`.\cli\szu-net.exe --list-networks`），记下校园网卡的 `interface` 和 `gateway_ipv4`。
+1. 接入可信校园网，无需填写网关。每轮检测重新读取系统当前 IPv4 网关；旧版 gateway_ipv4 项会被忽略，可删除。
+   Windows 自动模式只选择有网关、通过 DHCP 获得 IPv4 的网卡；Linux 根据系统默认路由选择。
+   DHCP 不能证明网络身份，离开可信网络时请暂停自动登录，尤其是使用 HTTP 时。
 2. 编辑随项目提供的 `config.ini`。设置 `profile=auto` 后，在 `[teaching]` 和 `[dorm]`
-   分别填写 `username`、`password` 和 `gateway_ipv4`。账号按门户要求填写，
+   分别填写 `username` 和 `password`。账号按门户要求填写，
    包括必要的运营商后缀。自动模式使用当前已连接的任一配置校园网卡，直接并行启动两套认证。
    教学区先向 SRun 获取挑战值再提交登录，宿舍区直接向 ePortal 提交登录。
    两边返回或超时后报告各自结果并退出。也可设置 `profile=teaching` 或 `profile=dorm`
    使用单区监控。
 3. Windows 下填写明文密码，启动或重载有效配置后自动用当前用户的 DPAPI 加密并写回 `password=dpapi:...`。换电脑或 Windows 账户时请重新填入原密码。Linux 仍为明文。请将个人配置放在仓库外的私有目录，
    Linux 上建议使用 `chmod 600 config.ini`。不要上传或分享已填好的文件。
-   `interface=auto`（也可留空或省略）按指定网关选择网卡；多个网卡匹配时请填写具体接口 ID。
+   `interface=auto`（也可留空或省略）仅在候选网卡唯一时生效；多网卡或静态地址可用 `--list-networks` 查看并指定接口 ID。
 4. 在自动模式运行 `szu-net` 或 `szu-net --once`，直接认证一次。至少一个门户接受认证时退出码为 0。
    单区模式运行 `szu-net` 开启持续监控，`Ctrl+C` 停止。单区可用 `szu-net --interval 5` 临时指定
    5 秒，命令行选项优先于 INI 中的 `interval_seconds`。两种模式都可手动运行 `szu-net --check`
@@ -73,8 +74,8 @@ Windows 将 target/release/szu-net-tray.exe 改名为 SZU-Net.exe 与 config.ini
 Linux 使用 target/release/szu-net。Actions 构建两平台的产物，不自动创建 Release。
 
 可选集成测试（Python 3）：在受信任的私网运行
-`python tests/local_portal.py EXE LOCAL_IPV4 GATEWAY`，分别传入命令行程序路径、本机私网
-IPv4 和该网卡的网关。仅使用临时测试配置和模拟门户，验证只检查、认证恢复和拒绝处理。
+`python tests/local_portal.py EXE LOCAL_IPV4`，分别传入命令行程序路径、本机私网
+IPv4。仅使用临时测试配置和模拟门户，验证只检查、认证恢复和拒绝处理。
 真实网络请先用 `--check`，手动注销后再验证断线重连。
 
 项目采用 [MIT](LICENSE)，移植及第三方归属见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -6,6 +6,7 @@ pub struct Network {
     pub ip: Ipv4Addr,
     pub gateway: Ipv4Addr,
     pub index: u32,
+    pub auto_eligible: bool,
 }
 fn valid(ip: Ipv4Addr) -> bool {
     !ip.is_loopback()
@@ -14,10 +15,14 @@ fn valid(ip: Ipv4Addr) -> bool {
         && !ip.is_multicast()
         && !ip.is_broadcast()
 }
-fn choose(list: Vec<Network>, id: &str, gw: Ipv4Addr) -> Option<Network> {
-    let mut candidates = list
-        .into_iter()
-        .filter(|n| n.gateway == gw && (id == "auto" || n.id == id));
+fn choose(list: Vec<Network>, id: &str) -> Option<Network> {
+    let mut candidates = list.into_iter().filter(|n| {
+        if id == "auto" {
+            n.auto_eligible
+        } else {
+            n.id == id
+        }
+    });
     let first = candidates.next()?;
     if candidates.any(|n| n.id != first.id) {
         None
@@ -26,7 +31,7 @@ fn choose(list: Vec<Network>, id: &str, gw: Ipv4Addr) -> Option<Network> {
     }
 }
 pub fn select(c: &Config) -> Option<Network> {
-    choose(list(), &c.interface, c.gateway)
+    choose(list(), &c.interface)
 }
 
 #[cfg(windows)]
@@ -79,6 +84,9 @@ pub fn list() -> Vec<Network> {
                         if let Some(ip) = addr(u.Address.lpSockaddr) {
                             out.push(Network {
                                 id: id.to_string(),
+                                // Read the current gateway, not the address of the DHCP server.
+                                auto_eligible: a.Anonymous2.Flags & IP_ADAPTER_DHCP_ENABLED != 0
+                                    && u.PrefixOrigin == IpPrefixOriginDhcp,
                                 index,
                                 ip,
                                 gateway,
@@ -118,6 +126,7 @@ pub fn list() -> Vec<Network> {
                         id: a.name.clone(),
                         ip,
                         gateway,
+                        auto_eligible: true, // Linux default routes do not expose lease origin here.
                         index: a.index.unwrap_or_default(),
                     })
                 }
@@ -131,6 +140,7 @@ fn ambiguous() {
     let n = Network {
         id: "a".into(),
         index: 1,
+        auto_eligible: true,
         ip: "10.0.0.2".parse().unwrap(),
         gateway: "10.0.0.1".parse().unwrap(),
     };
@@ -138,6 +148,20 @@ fn ambiguous() {
         id: "b".into(),
         ..n.clone()
     };
-    assert!(choose(vec![n.clone(), m.clone()], "auto", n.gateway).is_none());
-    assert_eq!(choose(vec![n.clone(), m], "a", n.gateway), Some(n))
+    let vpn = Network {
+        auto_eligible: false,
+        ..m.clone()
+    };
+    assert_eq!(
+        choose(vec![vpn.clone(), n.clone()], "auto"),
+        Some(n.clone())
+    );
+    assert!(choose(vec![vpn], "auto").is_none());
+    let renewed = Network {
+        gateway: "10.0.1.1".parse().unwrap(),
+        ..n.clone()
+    };
+    assert_eq!(choose(vec![renewed.clone()], "auto"), Some(renewed));
+    assert!(choose(vec![n.clone(), m.clone()], "auto").is_none());
+    assert_eq!(choose(vec![n.clone(), m], "a"), Some(n))
 }

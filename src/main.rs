@@ -36,8 +36,8 @@ fn cli() -> Result<i32, &'static str> {
             "--list-networks" => {
                 for n in network::list() {
                     println!(
-                        "interface={} local={} gateway_ipv4={}",
-                        n.id, n.ip, n.gateway
+                        "interface={} local={} gateway={} auto_eligible={}",
+                        n.id, n.ip, n.gateway, n.auto_eligible
                     )
                 }
                 return Ok(0);
