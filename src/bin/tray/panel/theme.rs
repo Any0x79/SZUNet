@@ -5,8 +5,8 @@ use windows_sys::Win32::{
         DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     },
     UI::{
-        Controls::{GetComboBoxInfo, SetWindowTheme, COMBOBOXINFO},
-        Input::KeyboardAndMouse::GetFocus,
+        Controls::{GetComboBoxInfo, SetWindowTheme, COMBOBOXINFO, WM_MOUSELEAVE},
+        Input::KeyboardAndMouse::{GetCapture, GetFocus},
     },
 };
 #[derive(Clone, Copy)]
@@ -112,6 +112,23 @@ pub(super) unsafe fn background(dc: HDC, color: u32) -> HBRUSH {
     GetStockObject(DC_BRUSH)
 }
 unsafe fn shape(dc: HDC, r: RECT, fill: u32, line: u32, diameter: i32) {
+    let c = colors();
+    let outside = if fill == c.card && line == c.stroke {
+        c.base
+    } else {
+        c.card
+    };
+    if ink::paint(dc, r, outside, |canvas| {
+        canvas.rounded(
+            [0., 0., canvas.w, canvas.h],
+            diameter as f32 / 2.,
+            fill,
+            line,
+        );
+        Ok(())
+    }) {
+        return;
+    }
     let pen = SelectObject(dc, GetStockObject(DC_PEN));
     let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
     SetDCBrushColor(dc, fill);
@@ -134,7 +151,11 @@ pub(super) unsafe fn surface(h: HWND) {
     };
     FillRect(dc, &ps.rcPaint, background(dc, c.base));
     FillRect(dc, &rect(0, 47, W, 1), background(dc, c.stroke));
-    let card = |x, y, w, ht| shape(dc, rect(x, y, w, ht), c.card, c.stroke, p(15));
+    let card = |x, y, w, ht| {
+        let mut bounds = rect(x, y, w, ht);
+        OffsetRect(&mut bounds, motion::offset(), 0);
+        shape(dc, bounds, c.card, c.stroke, p(15));
+    };
     let dot = |x, y, r, color| shape(dc, rect(x, y, r, r), color, color, p(r));
     if PAGE.get() == BASE {
         card(12, 59, 364, 84);
@@ -148,6 +169,7 @@ pub(super) unsafe fn surface(h: HWND) {
             FillRect(dc, &rect(26, y, 336, 1), background(dc, c.stroke));
         }
     } else {
+        FillRect(dc, &rect(0, 369, W, 1), background(dc, c.stroke));
         if PAGE.get() == FORM {
             card(12, 57, 364, 96);
             card(12, 159, 364, 150);
@@ -187,6 +209,17 @@ pub(super) unsafe extern "system" fn face(
     _data: usize,
 ) -> LRESULT {
     match msg {
+        // The custom closed face has no native hot state. Passing mere hover
+        // to COMBOBOX schedules redundant themed paints for each pointer move.
+        // Keep native drag, capture and open-list tracking entirely intact.
+        WM_MOUSEMOVE | WM_MOUSELEAVE
+            if matches!(GetDlgCtrlID(h), MODE | DEVICE | NET | TNET)
+                && w & 1 == 0 // MK_LBUTTON
+                && GetCapture().is_null()
+                && SendMessageW(h, CB_GETDROPPEDSTATE, 0, 0) == 0 =>
+        {
+            0
+        }
         WM_PAINT | WM_PRINTCLIENT => {
             let mut ps = zeroed();
             let dc = if msg == WM_PAINT {
@@ -226,7 +259,7 @@ unsafe fn draw_face(h: HWND, dc: HDC) {
     let check = matches!(id, STARTUP | SPLIT);
     let mid = r.bottom / 2;
     let saved = SaveDC(dc);
-    FillRect(dc, &r, background(dc, c.card));
+
     let checked = check && SendMessageW(h, BM_GETCHECK, 0, 0) == 1;
     let fill = if checked { c.accent } else { c.field };
     let edge = if checked || active {
@@ -242,6 +275,77 @@ unsafe fn draw_face(h: HWND, dc: HDC) {
         frame.bottom = mid + p(8);
         frame.right = p(16);
     }
+    let title = value(id);
+    let label_color = if IsWindowEnabled(h) != 0 {
+        c.text
+    } else {
+        c.dim
+    };
+    if ink::paint(dc, r, c.card, |canvas| {
+        let scale = GetDpiForWindow(h) as f32 / 96.;
+        let y = canvas.h / 2.;
+        canvas.rounded(
+            [
+                0.,
+                frame.top as f32,
+                frame.right as f32,
+                frame.bottom as f32,
+            ],
+            4. * scale,
+            fill,
+            edge,
+        );
+        if check && checked {
+            canvas.line(
+                (3. * scale, y),
+                (7. * scale, y + 4. * scale),
+                1.7 * scale,
+                c.on_accent,
+            );
+            canvas.line(
+                (6.4 * scale, y + 4.1 * scale),
+                (13. * scale, y - 4. * scale),
+                1.7 * scale,
+                c.on_accent,
+            );
+        } else if !check {
+            let x = canvas.w - 15. * scale;
+            canvas.line(
+                (x - 4. * scale, y - 2. * scale),
+                (x, y + 2. * scale),
+                1.6 * scale,
+                c.dim,
+            );
+            canvas.line(
+                (x, y + 2. * scale),
+                (x + 4. * scale, y - 2. * scale),
+                1.6 * scale,
+                c.dim,
+            );
+        }
+        canvas.text(
+            &title,
+            label_color,
+            ink::Style {
+                size: 14. * scale,
+                left: if check { 25. * scale } else { 9. * scale },
+                right: if check { 0. } else { 27. * scale },
+                ..Default::default()
+            },
+        )
+    }) {
+        if check
+            && active
+            && SendMessageW(WINDOW.get(), WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS as isize == 0
+        {
+            r.left = p(25);
+            DrawFocusRect(dc, &r);
+        }
+        RestoreDC(dc, saved);
+        return;
+    }
+    // Direct2D already clears its offscreen target. Only clear here for GDI fallback.
+    FillRect(dc, &r, background(dc, c.card));
     shape(dc, frame, fill, edge, p(7));
     let pen = CreatePen(PS_SOLID, p(2), if checked { c.on_accent } else { c.dim });
     let old = SelectObject(dc, pen);
@@ -321,18 +425,121 @@ pub(super) unsafe extern "system" fn hint(
         let c = colors();
         let mut r: RECT = zeroed();
         GetClientRect(h, &mut r);
-        FillRect(dc, &r, background(dc, c.field));
-        SelectObject(dc, FONTS.get()[0]);
-        SetTextColor(dc, c.dim);
-        r.left += px(6, GetDpiForWindow(h));
-        DrawTextW(
-            dc,
-            text.as_ptr(),
-            -1,
-            &mut r,
-            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
+        let n = text.iter().position(|u| *u == 0).unwrap_or(text.len());
+        let hint = String::from_utf16_lossy(&text[..n]);
+        let scale = GetDpiForWindow(h) as f32 / 96.;
+        if !ink::paint(dc, r, c.field, |canvas| {
+            canvas.text(
+                &hint,
+                c.dim,
+                ink::Style {
+                    size: 14. * scale,
+                    left: 6. * scale,
+                    ..Default::default()
+                },
+            )
+        }) {
+            FillRect(dc, &r, background(dc, c.field));
+            SelectObject(dc, FONTS.get()[0]);
+            SetTextColor(dc, c.dim);
+            r.left += px(6, GetDpiForWindow(h));
+            DrawTextW(
+                dc,
+                text.as_ptr(),
+                -1,
+                &mut r,
+                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+        }
         RestoreDC(dc, saved);
+    }
+    if msg == WM_PAINT {
+        EndPaint(h, &ps);
+    }
+    0
+}
+
+// Keep STATIC controls in the accessibility tree. Native printing and painting
+// share the same layout; edits still use the system caret, IME and selection.
+pub(super) unsafe extern "system" fn label(
+    h: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    subclass: usize,
+    _: usize,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        RemoveWindowSubclass(h, Some(label), subclass);
+    }
+    if msg != WM_PAINT && msg != WM_PRINTCLIENT {
+        let result = DefSubclassProc(h, msg, w, l);
+        if msg == WM_SETTEXT || msg == WM_ENABLE {
+            InvalidateRect(h, null(), 0);
+        }
+        return result;
+    }
+    let mut ps = zeroed();
+    let dc = if msg == WM_PAINT {
+        BeginPaint(h, &mut ps)
+    } else {
+        w as HDC
+    };
+    if !dc.is_null() {
+        let mut r = zeroed();
+        GetClientRect(h, &mut r);
+        let id = GetDlgCtrlID(h);
+        let text = value(id);
+        let c = colors();
+        let fg = match id {
+            110 => COLOR.get(),
+            ERROR => c.bad,
+            101..=105 | 116 | 117 => c.dim,
+            _ if IsWindowEnabled(h) == 0 => c.dim,
+            _ => c.text,
+        };
+        let bg = if matches!(id, ERROR | 117) {
+            c.base
+        } else {
+            c.card
+        };
+        let scale = GetDpiForWindow(h) as f32 / 96.;
+        let style = ink::Style {
+            size: match id {
+                110 => 20.,
+                112 | 113 => 16.,
+                117 => 13.,
+                _ => 14.,
+            } * scale,
+            strong: matches!(id, 110 | 112),
+            mono: matches!(id, 113 | 115),
+            wrap: matches!(id, ERROR | 116),
+            align: if matches!(id, 111 | 114 | 115 | 117) {
+                DT_RIGHT
+            } else {
+                DT_LEFT
+            },
+            ..Default::default()
+        };
+        if !ink::paint(dc, r, bg, |canvas| canvas.text(&text, fg, style)) {
+            let saved = SaveDC(dc);
+            FillRect(dc, &r, background(dc, bg));
+            SetTextColor(dc, fg);
+            SelectObject(dc, SendMessageW(h, WM_GETFONT, 0, 0) as _);
+            let flags = if style.wrap {
+                DT_WORDBREAK
+            } else {
+                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS
+            };
+            DrawTextW(
+                dc,
+                wide(&text).as_ptr(),
+                -1,
+                &mut r,
+                flags | style.align | DT_NOPREFIX,
+            );
+            RestoreDC(dc, saved);
+        }
     }
     if msg == WM_PAINT {
         EndPaint(h, &ps);

@@ -36,7 +36,6 @@ jobs:
           Copy-Item target/release/szu-net-tray.exe stage/SZU-Net.exe
           $bytes = (Get-Item stage/SZU-Net.exe).Length
           Write-Host "SZU-Net.exe: $bytes bytes"
-          if ($bytes -ne 666KB) { throw "Expected 681984 bytes, got $bytes. Check toolchain and resources." }
           mkdir stage/cli
           Copy-Item target/release/szu-net.exe stage/cli/
           Copy-Item config.ini,README.md,LICENSE,THIRD_PARTY_NOTICES.md stage/

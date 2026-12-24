@@ -1,4 +1,6 @@
 //! Modeless Win32 panel. Only the UI thread owns native handles and drafts.
+mod ink;
+mod motion;
 mod theme;
 use super::*;
 use config::editor::{Document, Fields, IPAD};
@@ -148,7 +150,7 @@ fn manual() {
 
 const PANEL: *const u16 = w!("SzuNetPanel");
 const W: i32 = 388;
-const H: i32 = 424;
+const H: i32 = 436;
 const THEME_REFRESH: u32 = WM_APP + 8;
 const DEVICES:[(&str,&str);4]=[
     ("iPad",IPAD),
@@ -270,32 +272,9 @@ unsafe fn resize(h: HWND, dpi: u32, pos: Option<RECT>) {
         }
     };
     SetWindowPos(h, null_mut(), x, y, w, ht, SWP_NOZORDER | SWP_NOACTIVATE);
-    // Private to this process; register once across DPI changes and panel reopens.
-    static LOADED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let face = if *LOADED.get_or_init(|| {
-        let data = include_bytes!("mono.ttf");
-        let mut count = 0;
-        !AddFontMemResourceEx(data.as_ptr().cast(), data.len() as u32, null(), &mut count)
-            .is_null()
-            && count > 0
-    }) {
-        w!("SZU Mono")
-    } else {
-        w!("Microsoft YaHei UI")
-    };
-    static ACTION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let action = if *ACTION.get_or_init(|| {
-        let data = include_bytes!("action.ttf");
-        let mut count = 0;
-        !AddFontMemResourceEx(data.as_ptr().cast(), data.len() as u32, null(), &mut count)
-            .is_null()
-            && count > 0
-    }) {
-        w!("SZU Action")
-    } else {
-        face
-    };
-    let fonts = [(14, face, 400), (15, face, 400), (20, face, 400), (15, action, 600)].map(|(size, face, weight)| {
+    // Native edits, drop-down lists and the emergency GDI fallback.
+    let face = w!("Microsoft YaHei UI");
+    let fonts = [(14, 400), (15, 400), (20, 600), (14, 600)].map(|(size, weight)| {
         CreateFontW(
             -px(size, dpi),
             0,
@@ -308,7 +287,7 @@ unsafe fn resize(h: HWND, dpi: u32, pos: Option<RECT>) {
             DEFAULT_CHARSET as _,
             0,
             0,
-            ANTIALIASED_QUALITY as _,
+            CLEARTYPE_QUALITY as _,
             0,
             face,
         )
@@ -370,10 +349,12 @@ unsafe fn layout(h: HWND, dpi: u32) {
             w,
             ht,
             1,
-        )
+        );
+        SetWindowSubclass(item(id), Some(motion::button), 4, 0);
     };
     let label = |id, s, x, y, w, ht, style, font| {
-        control(id, w!("STATIC"), s, 0x80 | style as u32, x, y, w, ht, font)
+        control(id, w!("STATIC"), s, 0x80 | style as u32, x, y, w, ht, font);
+        SetWindowSubclass(item(id), Some(theme::label), 3, 0);
     };
     let edit = |id, y, style: i32, max| {
         control(
@@ -434,9 +415,9 @@ unsafe fn layout(h: HWND, dpi: u32) {
         label(id + 10, "—", 129, y, 230, 22, 2, 0);
     }
     label(117, "", 163, 14, 209, 24, 2, 0);
-    button(EXIT_APP, "退出程序", 12, 369, 116, 36);
-    button(RESTART, "重新运行", 136, 369, 116, 36);
-    button(CHECK, "立即检测", 260, 369, 116, 36);
+    button(EXIT_APP, "退出程序", 12, 379, 116, 36);
+    button(RESTART, "重新运行", 136, 379, 116, 36);
+    button(CHECK, "立即检测", 260, 379, 116, 36);
     for (i, text) in [
         "校园卡账号",
         "密码",
@@ -452,9 +433,9 @@ unsafe fn layout(h: HWND, dpi: u32) {
             text,
             25,
             if i < 2 {
-                73 + 43 * i as i32
+                71 + 43 * i as i32
             } else {
-                173 + 39 * (i as i32 - 2)
+                171 + 39 * (i as i32 - 2)
             },
             107,
             23,
@@ -468,8 +449,8 @@ unsafe fn layout(h: HWND, dpi: u32) {
     combo(DEVICE, 208);
     edit(INTERVAL, 247, ES_NUMBER, 5);
     checkbox(STARTUP, "开机自启动", 281);
-    button(ADVANCED, "高级设置  ›", 25, 375, 99, 36);
-    button(BACK, "‹  返回设置", 25, 55, 110, 30);
+    button(ADVANCED, "高级设置", 12, 317, 364, 42);
+    button(BACK, "‹  返回设置", 17, 55, 110, 30);
     checkbox(SPLIT, "教学区使用独立账号", 93);
     for (i, text) in [
         "教学区账号",
@@ -486,9 +467,9 @@ unsafe fn layout(h: HWND, dpi: u32) {
             text,
             25,
             if i < 2 {
-                130 + 40 * i as i32
+                128 + 40 * i as i32
             } else {
-                222 + 39 * (i as i32 - 2)
+                220 + 39 * (i as i32 - 2)
             },
             107,
             23,
@@ -501,9 +482,9 @@ unsafe fn layout(h: HWND, dpi: u32) {
     combo(NET, 218);
     combo(TNET, 257);
     edit(UA, 296, 0, 512);
-    label(ERROR, "", 25, 338, 338, 35, 0, 0);
-    button(CANCEL, "取消", 133, 375, 96, 36);
-    button(SAVE, "保存并应用", 239, 375, 124, 36);
+    label(ERROR, "", 160, 2, 216, 44, 0, 0);
+    button(CANCEL, "取消", 138, 385, 96, 36);
+    button(SAVE, "保存并应用", 244, 385, 124, 36);
 }
 unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
     let id = d.CtlID as i32;
@@ -519,97 +500,119 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
         SETTINGS
     };
     let main = matches!(id, CHECK | SAVE);
-    let bg = GetStockObject(DC_BRUSH);
-    let previous = SelectObject(dc, bg);
-    let pen = SelectObject(dc, GetStockObject(NULL_PEN));
-    SetDCBrushColor(dc, c.base);
-    FillRect(dc, &r, bg);
+    let link = matches!(id, BACK | ADVANCED);
     let enabled = IsWindowEnabled(h) != 0;
-    if main || matches!(id, CANCEL | RESTART | EXIT_APP) || pressed {
-        let color = if !enabled {
-            c.card
-        } else if pressed {
-            c.pressed
-        } else if main {
-            c.accent
+    let card = id == ADVANCED;
+    let done = id == SAVE && motion::saved();
+    let (hot, depth) = motion::state(id);
+    let filled = main || card || matches!(id, CANCEL | RESTART | EXIT_APP) || pressed;
+    let fill = if !enabled {
+        c.card
+    } else if done {
+        c.ok
+    } else if pressed && !card {
+        c.pressed
+    } else if main {
+        motion::blend(c.accent, c.pressed, 0.45 * hot)
+    } else if card {
+        motion::blend(c.card, c.field, if pressed { 1. } else { hot })
+    } else {
+        motion::blend(c.field, c.text, 0.08 * hot)
+    };
+    let fg = if !enabled {
+        c.dim
+    } else if main || (pressed && !card) {
+        c.on_accent
+    } else if id == BACK {
+        c.accent
+    } else if matches!(id, STATUS_TAB | SETTINGS) && id != active {
+        motion::blend(c.dim, c.text, hot)
+    } else {
+        c.text
+    };
+    let text = value(id);
+    let strong = main || id == BACK || id == active;
+    let style = ink::Style {
+        size: 14.0 * GetDpiForWindow(h) as f32 / 96. * (1. - 0.025 * depth),
+        strong,
+        align: if link { DT_LEFT } else { DT_CENTER },
+        left: if card {
+            p(39) as f32
+        } else if link {
+            p(8) as f32
         } else {
-            c.field
-        };
-        SetDCBrushColor(dc, color);
-        FillRect(dc, &r, bg);
-        // Blend only the four corners against the panel background.
-        let radius = p(6);
-        for y in 0..radius {
-            for x in 0..radius {
-                let dx = (radius - x) as f32 - 0.5;
-                let dy = (radius - y) as f32 - 0.5;
-                let coverage = radius as f32 + 0.5 - (dx * dx + dy * dy).sqrt();
-                if coverage >= 1.0 {
-                    continue;
-                }
-                let alpha = (coverage.max(0.0) * 255.0).round() as u32;
-                let mut pixel = 0;
-                for shift in [0, 8, 16] {
-                    let fg = (color >> shift) & 255;
-                    let bg = (c.base >> shift) & 255;
-                    pixel |= ((fg * alpha + bg * (255 - alpha) + 127) / 255) << shift;
-                }
-                for xx in [x, r.right - 1 - x] {
-                    for yy in [y, r.bottom - 1 - y] {
-                        SetPixelV(dc, xx, yy, pixel);
-                    }
-                }
-            }
-        }
-    }
-    if id == active {
-        SetDCBrushColor(dc, c.accent);
-        let mid = r.right / 2;
-        RoundRect(
-            dc,
-            mid - p(16),
-            r.bottom - p(4),
-            mid + p(16),
-            r.bottom,
-            p(3),
-            p(3),
-        );
-    }
-    let index = if id == SAVE { 3 } else { usize::from(id == active || main) };
-    let font = SelectObject(dc, FONTS.get()[index]);
-    SetBkMode(dc, TRANSPARENT as _);
-    SetTextColor(
-        dc,
-        if !enabled {
-            c.dim
-        } else if main || pressed {
-            c.on_accent
-        } else if matches!(id, BACK | ADVANCED) {
-            c.accent
-        } else if matches!(id, STATUS_TAB | SETTINGS) && id != active {
-            c.dim
-        } else {
-            c.text
+            0.
         },
-    );
-    let align = if matches!(id, ADVANCED | BACK) { DT_LEFT } else { DT_CENTER };
-    let text = wide(&value(id));
-    DrawTextW(
-        dc,
-        text.as_ptr(),
-        -1,
-        &mut r,
-        DT_SINGLELINE | align | DT_VCENTER | DT_NOPREFIX,
-    );
+        ..Default::default()
+    };
+    if !ink::paint(dc, r, c.base, |canvas| {
+        if filled {
+            let inset = depth * p(1) as f32;
+            canvas.rounded(
+                [inset * 2., inset, canvas.w - inset * 2., canvas.h - inset],
+                p(if card { 8 } else { 6 }) as f32,
+                fill,
+                if card { c.stroke } else { fill },
+            );
+        }
+        if card {
+            let unit = GetDpiForWindow(h) as f32 / 96.;
+            let mid = canvas.h / 2.;
+            let tone = motion::blend(c.dim, c.accent, hot);
+            for (dy, knob) in [(-4., 18.), (4., 24.)] {
+                let y = mid + dy * unit;
+                let x = knob * unit;
+                canvas.line((13. * unit, y), (29. * unit, y), 1.4 * unit, tone);
+                let k = 2.6 * unit;
+                canvas.rounded([x - k, y - k, x + k, y + k], k, fill, tone);
+            }
+            let x = canvas.w - (21. - 3. * hot) * unit;
+            canvas.line((x, mid - 4. * unit), (x + 4. * unit, mid), 1.5 * unit, tone);
+            canvas.line((x + 4. * unit, mid), (x, mid + 4. * unit), 1.5 * unit, tone);
+        }
+        if id == active {
+            let mid = canvas.w / 2.;
+            let half = p(15) as f32;
+            canvas.rounded(
+                [
+                    mid - half,
+                    canvas.h - p(4) as f32,
+                    mid + half,
+                    canvas.h - 1.,
+                ],
+                p(2) as f32,
+                c.accent,
+                c.accent,
+            );
+        }
+        canvas.text(&text, fg, style)
+    }) {
+        let saved = SaveDC(dc);
+        FillRect(
+            dc,
+            &r,
+            theme::background(dc, if filled { fill } else { c.base }),
+        );
+        SelectObject(dc, FONTS.get()[if strong { 3 } else { 0 }]);
+        SetBkMode(dc, TRANSPARENT as _);
+        SetTextColor(dc, fg);
+        let mut area = r;
+        area.left += style.left as i32;
+        DrawTextW(
+            dc,
+            wide(&text).as_ptr(),
+            -1,
+            &mut area,
+            DT_SINGLELINE | style.align | DT_VCENTER | DT_NOPREFIX,
+        );
+        RestoreDC(dc, saved);
+    }
     if d.itemState & ODS_FOCUS != 0
         && SendMessageW(WINDOW.get(), WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS as isize == 0
     {
         InflateRect(&mut r, -p(3), -p(3));
         DrawFocusRect(dc, &r);
     }
-    SelectObject(dc, font);
-    SelectObject(dc, pen);
-    SelectObject(dc, previous);
 }
 unsafe fn refresh() {
     if PAGE.get() != BASE {
@@ -834,7 +837,6 @@ unsafe fn save() -> bool {
                 *WATCH.lock().unwrap() = (stamp(), true);
             }
             reload_form();
-            switch(BASE);
             true
         }
     }
@@ -889,6 +891,8 @@ unsafe fn split_click() {
     split_controls();
 }
 unsafe fn switch(page: usize) {
+    motion::stop_slide();
+    motion::feedback(false);
     let h = WINDOW.get();
     if page != BASE && PAGE.get() == BASE && !DIRTY.get() {
         reload_form();
@@ -932,6 +936,7 @@ unsafe fn command(id: i32, code: u32) {
         || matches!(id, NET | TNET | MODE | DEVICE) && code == CBN_SELCHANGE
         || matches!(id, SPLIT | STARTUP) && code == BN_CLICKED
     {
+        motion::feedback(false);
         DIRTY.set(true);
         set(ERROR, "");
         if id == SPLIT {
@@ -952,8 +957,15 @@ unsafe fn command(id: i32, code: u32) {
     }
     match id {
         STATUS_TAB => switch(BASE),
-        SETTINGS | BACK => switch(FORM),
-        ADVANCED => switch(EXTRA),
+        SETTINGS => switch(FORM),
+        BACK => {
+            switch(FORM);
+            motion::enter(-1);
+        }
+        ADVANCED => {
+            switch(EXTRA);
+            motion::enter(1);
+        }
         EXIT_APP => {
             PostMessageW(HOST.get(), WM_CLOSE, 0, 0);
         }
@@ -965,7 +977,10 @@ unsafe fn command(id: i32, code: u32) {
             refresh();
         }
         SAVE => {
-            save();
+            motion::feedback(false);
+            if save() {
+                motion::feedback(true);
+            }
         }
         CANCEL => {
             reload_form();
@@ -1079,6 +1094,12 @@ pub(super) unsafe fn navigate(msg: &MSG) -> bool {
 unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_COMMAND => command((w & 65535) as i32, (w >> 16) as u32),
+        WM_TIMER if w == motion::FRAME => motion::frame(false),
+        WM_TIMER if w == motion::DONE => {
+            if motion::saved() && !DIRTY.get() {
+                switch(BASE);
+            }
+        }
         WM_TIMER => refresh(),
         WM_CLOSE => {
             close();
@@ -1087,7 +1108,10 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             PostMessageW(h, THEME_REFRESH, 0, 0);
             return DefWindowProcW(h, msg, w, l);
         }
-        THEME_REFRESH => theme::sync(h),
+        THEME_REFRESH => {
+            ink::release();
+            theme::sync(h);
+        }
         WM_PAINT => theme::surface(h),
         WM_ERASEBKGND => return 1,
         WM_DRAWITEM => {
@@ -1120,10 +1144,13 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         }
         WM_DPICHANGED => {
             if WINDOW.get() == h && l != 0 {
+                motion::stop_slide();
                 resize(h, (w & 65535) as u32, Some(*(l as *const RECT)));
             }
         }
         WM_NCDESTROY => {
+            motion::reset();
+            ink::release();
             WINDOW.set(null_mut());
             PAGE.set(BASE);
             DIRTY.set(false);
@@ -1150,6 +1177,7 @@ pub(super) unsafe fn verify_panel() {
     assert_eq!(WINDOW.get(), h);
     assert_eq!(PAGE.get(), FORM);
     assert_eq!(choice(MODE), 0);
+    motion::verify();
     set(USER, "test-draft");
     switch(BASE);
     switch(FORM);
