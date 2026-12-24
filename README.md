@@ -31,9 +31,17 @@ Wi-Fi 满格，网页却只剩「身份认证」？**SZU Net 帮你把登录这�
 
 ## Linux
 
-本分支提供 Linux 命令行版，构建方式见下方。想用中文窗口和变色托盘？请切到 [linux 分支](https://github.com/Any0x79/szu-net-cli/tree/linux)。
+在仓库根目录用稳定版 Rust（1.89+）构建。Ubuntu / Debian 示例：
 
-**Linux 密码明文保存。** 请将个人配置放在仓库外，权限设为 `600`。
+```sh
+sudo apt install build-essential pkg-config libssl-dev libgtk-3-dev
+cargo build --locked --release --features linux-desktop
+./target/release/szu-net-tray
+```
+
+打开「设置」，填账号密码，点「保存并应用」。支持 StatusNotifierItem 的桌面关窗后留在托盘；没有托盘时请最小化，关窗会退出。
+
+配置默认位于 `~/.config/szu-net/config.ini`，遵循 `XDG_CONFIG_HOME`。**Linux 密码明文保存**，新建文件权限为 `600`。请用普通用户运行，不要复制 Windows 的 DPAPI 密文。
 
 ## 常见问题
 
@@ -51,8 +59,8 @@ Wi-Fi 满格，网页却只剩「身份认证」？**SZU Net 帮你把登录这�
 Linux 首次使用，先创建模板：
 
 ```sh
-cfg="$HOME/.szu-net.ini"
-(umask 077; set -C; cat config.ini > "$cfg")
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/szu-net/config.ini"
+./target/release/szu-net --init
 ```
 
 编辑 `"$cfg"` 填好账号密码，再按需选择一条命令：
@@ -66,6 +74,21 @@ cfg="$HOME/.szu-net.ini"
 依次是只查外网、必要时登录一次、每 60 秒监控（Ctrl+C 停止）。单次运行退出码：`0` 在线，`1` 未验证联网，`2` 配置或本地错误。Windows 命令行程序是 `szu-net.exe`，请与托盘程序分目录放置。
 
 手写 INI 可参考[空白模板](config.ini)。`profile=auto` 时在 `[dorm]` 和 `[teaching]` 分别填写 `username`、`password`；只用一区可选 `dorm` 或 `teaching`。`interval_seconds` 支持 5–86400 秒。
+
+</details>
+
+<details>
+<summary>Linux：用 systemd 登录后自动启动</summary>
+
+需要登录系统后后台运行时，可退出桌面程序，选用 systemd 用户服务（不要同时启动两个监控）：
+
+```sh
+install -Dm755 target/release/szu-net "$HOME/.local/bin/szu-net"
+install -Dm644 linux/szu-net.service "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/szu-net.service"
+systemctl --user daemon-reload
+systemctl --user enable --now szu-net.service
+# 停用：systemctl --user disable --now szu-net.service
+```
 
 </details>
 
@@ -89,7 +112,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-Windows 将 `target/release/szu-net-tray.exe` 改名为 `SZU-Net.exe` 即可。Linux 命令行程序是 `target/release/szu-net`。
+Windows 将 `target/release/szu-net-tray.exe` 改名为 `SZU-Net.exe` 即可。Linux 命令行程序是 `target/release/szu-net`。桌面版需额外加 `--features linux-desktop`。
 
 在可信私网可用 `python3 tests/local_portal.py EXE LOCAL_IPV4` 测试模拟门户，参数依次为命令行程序路径和本机私网 IPv4，不需要真实校园卡密码。
 

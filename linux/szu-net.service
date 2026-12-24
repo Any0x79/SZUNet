@@ -1,0 +1,14 @@
+[Unit]
+Description=SZU Net campus network monitor
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/szu-net --config %E/szu-net/config.ini
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=15
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
