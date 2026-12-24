@@ -40,7 +40,7 @@ endif()
 
 execute_process(COMMAND "${PROGRAM}" --config "${ini}" --set-password
   RESULT_VARIABLE status ERROR_VARIABLE err TIMEOUT 10)
-if(NOT status STREQUAL "2" OR NOT err MATCHES "Use --set-password with --profile")
+if(NOT status STREQUAL "2" OR NOT err MATCHES "Unknown argument")
   message(FATAL_ERROR "Unexpected automatic password setup result: exit=${status} stderr=${err}")
 endif()
 file(REMOVE "${ini}")

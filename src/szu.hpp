@@ -18,7 +18,7 @@ enum class Profile { teaching, dorm };
 struct Config {
     Profile profile = Profile::teaching;
     Seconds interval{180};
-    std::string username, interface_id, gateway;
+    std::string username, password, interface_id = "auto", gateway;
     std::string ac_id = "1";
     std::string dorm_portal = "http://172.30.255.42:801/eportal/portal/login/";
     bool allow_http = false;
@@ -51,8 +51,6 @@ std::vector<Network> list_networks();
 std::optional<Network> match_network(const Config&);
 bool is_same_network(const Network&);
 std::optional<std::string> load_password(const Config&);
-void store_password(const Config&, const std::string&);
-std::string prompt_password();
 void wipe(std::string&);
 
 enum class TransportError { none, network, tls, blocked, cancelled };

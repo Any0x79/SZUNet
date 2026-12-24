@@ -28,10 +28,8 @@ int run_single(const Config& config, Http& http, RunMode mode, const std::functi
 }
 
 std::optional<Network> authentication_network(const std::vector<Config>& profiles) {
-    for (const auto& network : list_networks()) {
-        if (std::any_of(profiles.begin(), profiles.end(), [&](const Config& profile) {
-                return network.id == profile.interface_id && network.gateway == profile.gateway;
-            })) return network;
+    for (const auto& profile : profiles) {
+        if (auto network = match_network(profile)) return network;
     }
     return std::nullopt;
 }

@@ -14,15 +14,14 @@ bool stopped() { return interrupted.load(std::memory_order_relaxed); }
 void usage() {
     std::cout << "szu-net 0.1.0\n"
                  "Usage: szu-net [--config PATH] [--profile teaching|dorm] [--interval SECONDS]\n"
-                 "               [--once | --check | --set-password]\n"
+                 "               [--once | --check]\n"
                  "       szu-net --list-networks | --help | --version\n"
                  "Configuration default: ./config.ini\n"
                  "With profile=auto, submits both authentication flows in parallel once.\n"
                  "--interval overrides the single-profile monitoring interval (5-86400; default 180).\n"
-                 "Choose --profile when storing a password in auto mode.\n"
                  "Exit: 0 accepted/online, 1 unsuccessful, 2 configuration or local error.\n";
 }
-enum class Mode { monitor, once, check, set_password, networks, help, version };
+enum class Mode { monitor, once, check, networks, help, version };
 
 int run(const std::vector<std::filesystem::path>& args) {
     std::filesystem::path config("config.ini");
@@ -55,7 +54,6 @@ int run(const std::vector<std::filesystem::path>& args) {
         if (mode != Mode::monitor) throw std::runtime_error("Choose only one mode; see --help");
         if (a == "--once") mode = Mode::once;
         else if (a == "--check") mode = Mode::check;
-        else if (a == "--set-password") mode = Mode::set_password;
         else if (a == "--list-networks") mode = Mode::networks;
         else if (a == "--help" || a == "-h") mode = Mode::help;
         else if (a == "--version") mode = Mode::version;
@@ -90,15 +88,6 @@ int run(const std::vector<std::filesystem::path>& args) {
 #endif
     const auto profiles = szu::read_config(config, profile_override, interval_override);
     szu::CurlHttp http(stopped, profiles.front().user_agent);
-    if (mode == Mode::set_password) {
-        if (profiles.size() != 1) throw std::runtime_error("Use --set-password with --profile teaching or dorm");
-        auto password = szu::prompt_password();
-        try { szu::store_password(profiles.front(), password); }
-        catch (...) { szu::wipe(password); throw; }
-        szu::wipe(password);
-        std::cout << "Password stored for the selected profile.\n";
-        return 0;
-    }
     const auto run_mode = mode == Mode::check ? szu::RunMode::check :
                           mode == Mode::once ? szu::RunMode::once : szu::RunMode::monitor;
     const auto result = szu::run_profiles(profiles, http, run_mode, stopped,

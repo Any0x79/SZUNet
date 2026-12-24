@@ -161,18 +161,20 @@ std::vector<Config> read_config(const std::filesystem::path& path, std::optional
     std::vector<Config> profiles;
     for (auto candidate : {Profile::teaching, Profile::dorm}) {
         const std::string section = profile_name(candidate);
-        if (!get(section, "password").empty())
-            throw std::runtime_error("Leave password empty in [" + section + "] and use --set-password.");
         if (profile != "auto" && profile != section) continue;
         c.profile = candidate;
         c.username = get(section, "username");
+        c.password = get(section, "password");
+        if (c.password.size() > 1024 || c.password.find_first_of("\r\n") != std::string::npos)
+            throw std::runtime_error("Invalid password in [" + section + "]");
         c.interface_id = get(section, "interface");
+        if (c.interface_id.empty()) c.interface_id = "auto";
         c.gateway = get(section, "gateway_ipv4");
         if (c.username.empty() || c.username.size() > 253 ||
             std::any_of(c.username.begin(), c.username.end(), [](unsigned char x) { return x < 32 || x == 127; }))
             throw std::runtime_error("Set username in [" + section + "]");
-        if (c.interface_id.empty() || !ipv4(c.gateway) || c.gateway == "0.0.0.0")
-            throw std::runtime_error("Set interface and gateway_ipv4 in [" + section + "] from --list-networks");
+        if (!ipv4(c.gateway) || c.gateway == "0.0.0.0")
+            throw std::runtime_error("Set gateway_ipv4 in [" + section + "] from --list-networks");
         profiles.push_back(c);
     }
     return profiles;

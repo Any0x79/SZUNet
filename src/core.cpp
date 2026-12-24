@@ -287,7 +287,7 @@ const char* state_message(State state) {
     case State::offline: return "Network is offline or requires authentication.";
     case State::probe_unavailable: return "Cannot verify Internet access or the expected session; no login submitted.";
     case State::http_disabled: return "Dorm portal uses plaintext HTTP; login is disabled by configuration.";
-    case State::missing_password: return "No password stored for this profile/account; run --set-password.";
+    case State::missing_password: return "Set password in the selected config.ini section and reload.";
     case State::portal_unavailable: return "Campus portal is temporarily unreachable.";
     case State::tls_error: return "TLS verification or handshake failed; no insecure fallback.";
     case State::invalid_protocol: return "Campus portal returned an unexpected response.";

@@ -114,12 +114,16 @@ void config() {
           c.username == "test@operator" && c.gateway == "10.20.30.1", "INI defaults or UTF-8 BOM/CRLF");
     for (const auto suffix : {"allow_insecure_http=yes", "portal_url=http://8.8.8.8/login",
                                "portal_url=https://user@localhost/login", "portal_url=http://10.0.0.2/login?",
-                               "username=duplicate", "password=never-commit"}) {
+                               "username=duplicate", "password=a\npassword=b"}) {
         write(valid + suffix);
         bool rejected = false;
         try { (void)read_config(ini); } catch (const std::runtime_error&) { rejected = true; }
         check(rejected, "invalid INI not rejected");
     }
+    check(!load_password(c), "empty INI password must not use an external store");
+    write("[dorm]\nusername=test\npassword=a=b#;!\ngateway_ipv4=10.20.30.1\n[general]\nprofile=dorm\n");
+    auto automatic = read_config(ini).front();
+    check(automatic.interface_id == "auto" && load_password(automatic) == "a=b#;!", "INI password and default interface");
     write(valid + "password=\nallow_insecure_http=true\n[probe]\nurl=https://probe.example.test/204\n"
                   "expected_status=204\nexpected_body=\n");
     const auto custom = read_config(ini).front();
@@ -273,34 +277,6 @@ void scheduling() {
     check(f.password_reads == 1, "missing credential state");
 }
 
-#ifndef _WIN32
-void linux_password() {
-    Temporary temp;
-    const char* old = std::getenv("HOME");
-    const std::optional<std::string> previous = old ? std::optional<std::string>(old) : std::nullopt;
-    struct Restore {
-        const std::optional<std::string>& old;
-        ~Restore() { if (old) setenv("HOME", old->c_str(), 1); else unsetenv("HOME"); }
-    } restore{previous};
-    check(setenv("HOME", temp.path.c_str(), 1) == 0, "cannot isolate test HOME");
-    auto c = Fixture{}.c;
-    check(!load_password(c), "fresh password store should be empty");
-    store_password(c, fake_password);
-    check(load_password(c) == fake_password, "Linux password round trip");
-    auto dir = temp.path / ".config" / "szu-net";
-    auto it = std::filesystem::directory_iterator(dir);
-    check(it != std::filesystem::directory_iterator{}, "Linux password file not found");
-    auto file = it->path();
-    struct stat st{};
-    check(stat(file.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600, "Linux password permissions");
-    check(chmod(file.c_str(), 0644) == 0, "cannot prepare insecure store fixture");
-    bool blocked = false;
-    try { (void)load_password(c); } catch (const std::runtime_error&) { blocked = true; }
-    check(blocked, "must refuse globally readable stored password");
-    c.profile = Profile::dorm;
-    check(!load_password(c), "different profile must not share passwords");
-}
-#endif
 }
 
 int main() {
@@ -312,9 +288,6 @@ int main() {
         dorm();
         direct_authentication();
         scheduling();
-#ifndef _WIN32
-        linux_password();
-#endif
         std::cout << "INI, protocol, monitoring, scheduling and platform checks passed.\n";
     } catch (const std::exception& err) {
         std::cerr << err.what() << '\n';

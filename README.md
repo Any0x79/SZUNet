@@ -13,16 +13,14 @@ Windows 发行包中双击 `bin/szu-net-tray.exe` 启动托盘程序。右键点
 1. 接入对应区域的校园 Wi-Fi 或有线网，在程序所在目录运行 `szu-net --list-networks`
    （Windows：`.\szu-net.exe --list-networks`），记下校园网卡的 `interface` 和 `gateway_ipv4`。
 2. 编辑随项目提供的 `config.ini`。设置 `profile=auto` 后，在 `[teaching]` 和 `[dorm]`
-   分别填写 `username`、`interface` 和 `gateway_ipv4`，`password` 留空。账号按门户要求填写，
+   分别填写 `username`、`password` 和 `gateway_ipv4`。账号按门户要求填写，
    包括必要的运营商后缀。自动模式使用当前已连接的任一配置校园网卡，直接并行启动两套认证。
    教学区先向 SRun 获取挑战值再提交登录，宿舍区直接向 ePortal 提交登录。
    两边返回或超时后报告各自结果并退出。也可设置 `profile=teaching` 或 `profile=dorm`
    使用单区监控。
-3. 在自动模式下分别运行 `szu-net --set-password --profile teaching` 和
-   `szu-net --set-password --profile dorm`，在终端中输入对应密码（不回显）。单区模式可省略
-   `--profile`。Windows 保存到当前用户的凭据管理器。Linux 保存为
-   `~/.config/szu-net/` 中权限为 `0600` 的**未加密**文件，目录权限为 `0700`；
-   不要备份到公共位置。两区按账号分别保存密码。
+3. 密码只从 INI 读取，按明文保存，不再读取系统凭据。请将个人配置放在仓库外的私有目录，
+   Linux 上建议使用 `chmod 600 config.ini`。不要上传或分享已填好的文件。
+   `interface=auto`（也可留空或省略）按指定网关选择网卡；多个网卡匹配时请填写具体接口 ID。
 4. 在自动模式运行 `szu-net` 或 `szu-net --once`，直接认证一次。至少一个门户接受认证时退出码为 0。
    单区模式运行 `szu-net` 开启持续监控，`Ctrl+C` 停止。单区可用 `szu-net --interval 5` 临时指定
    5 秒，命令行选项优先于 INI 中的 `interval_seconds`。两种模式都可手动运行 `szu-net --check`
