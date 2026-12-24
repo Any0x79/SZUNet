@@ -44,26 +44,48 @@ mod tray {
     fn path() -> &'static PathBuf {
         PATH.get().unwrap()
     }
+    type Stamp = Option<(std::time::SystemTime, u64)>;
+    static WATCH: Mutex<(Stamp, bool)> = Mutex::new((None, false));
+    fn stamp() -> Stamp {
+        let m = std::fs::metadata(path()).ok()?;
+        Some((m.modified().ok()?, m.len()))
+    }
+    fn changed() -> bool {
+        let mut watch = WATCH.lock().unwrap();
+        let now = stamp();
+        if watch.0 != now {
+            *watch = (now, true);
+            return false;
+        }
+        std::mem::take(&mut watch.1)
+    }
     fn launch() {
         STOP.store(false, Ordering::Release);
         *TEXT.lock().unwrap() = ["正在读取配置…".into(), String::new()];
-        *WORKER.lock().unwrap() = Some(thread::spawn(|| match config::load(path(), None, None) {
-            Ok(configs) => {
-                *TEXT.lock().unwrap() = ["正在检测校园网…".into(), String::new()];
-                run(&configs, Mode::Monitor, &STOP, |kind, msg| {
-                    let mut text = TEXT.lock().unwrap();
-                    if text[0] == "正在检测校园网…" {
-                        text[0].clear()
-                    }
-                    let (i, label) = if kind == "dorm" {
-                        (1, "宿舍区")
-                    } else {
-                        (0, "教学区")
-                    };
-                    text[i] = format!("{label}  {msg}");
-                });
+        *WORKER.lock().unwrap() = Some(thread::spawn(|| {
+            let result = config::load(path(), None, None);
+            // Ignore the password encryption write performed during loading.
+            *WATCH.lock().unwrap() = (stamp(), false);
+            match result {
+                Ok(configs) => {
+                    *TEXT.lock().unwrap() = ["正在检测校园网…".into(), String::new()];
+                    run(&configs, Mode::Monitor, &STOP, |kind, msg| {
+                        let mut text = TEXT.lock().unwrap();
+                        if text[0] == "正在检测校园网…" {
+                            text[0].clear()
+                        }
+                        let (i, label) = if kind == "dorm" {
+                            (1, "宿舍区")
+                        } else {
+                            (0, "教学区")
+                        };
+                        text[i] = format!("{label}  {}", szu_net::status_zh(msg));
+                    });
+                }
+                Err(e) => {
+                    TEXT.lock().unwrap()[0] = format!("配置错误：{e}\n保存配置后将自动重新运行。")
+                }
             }
-            Err(e) => TEXT.lock().unwrap()[0] = format!("配置错误：{e}\n请编辑配置后重新运行。"),
         }));
     }
     fn startup(toggle: bool) -> std::io::Result<bool> {
@@ -127,14 +149,14 @@ mod tray {
             Ok(false) => 0,
             Err(_) => MF_GRAYED,
         };
-        for (i, s) in ["查看状态", "编辑配置", "重新运行", "开机自启动", "退出"]
+        for (i, s) in ["编辑配置", "重新运行", "开机自启动", "退出"]
             .iter()
             .enumerate()
         {
             AppendMenuW(
                 m,
-                MF_STRING | if i == 3 { flags } else { 0 },
-                i + 1,
+                MF_STRING | if i == 2 { flags } else { 0 },
+                i + 2,
                 wide(s).as_ptr(),
             );
         }
@@ -145,7 +167,6 @@ mod tray {
         DestroyMenu(m);
         PostMessageW(h, WM_NULL, 0, 0);
         match id {
-            1 => show(h),
             2 => {
                 let editor = std::env::var_os("SystemRoot")
                     .map(PathBuf::from)
@@ -182,6 +203,12 @@ mod tray {
                 _ => {}
             },
             STATUS => show(h),
+            WM_TIMER if w == 3 => {
+                if changed() {
+                    STOP.store(true, Ordering::Release);
+                    SetTimer(h, 2, 200, None);
+                }
+            }
             WM_TIMER if w == 2 => {
                 let done = WORKER
                     .lock()
@@ -235,6 +262,11 @@ mod tray {
         serve(dir.join("config.ini"), mutex.as_ptr());
         assert!(STOP.load(Ordering::Acquire));
         assert!(TEXT.lock().unwrap()[0].contains("配置错误"));
+        std::fs::write(path(), "invalid").unwrap();
+        assert!(!changed());
+        assert!(changed());
+        assert!(!changed());
+        std::fs::remove_file(path()).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
     fn serve(config: PathBuf, mutex_name: *const u16) {
@@ -285,6 +317,7 @@ mod tray {
             if !icon(h, NIM_ADD) {
                 SetTimer(h, 1, 2000, None);
             }
+            SetTimer(h, 3, 500, None);
             launch();
             #[cfg(test)]
             assert_ne!(PostMessageW(h, WM_CLOSE, 0, 0), 0);

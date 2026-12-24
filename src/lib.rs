@@ -308,3 +308,27 @@ fn redirects() {
     assert!(same_portal("http://10.1.1.1:801/eportal/abc", &u));
     assert!(!same_portal("http://10.1.1.1/eportal/login", &u));
 }
+
+/// Tray strings are separate from the CLI output.
+pub fn status_zh(message: &str) -> &'static str {
+    match message {
+        ONLINE => "网络已连接。",
+        RECOVERED => "登录成功，网络已恢复。",
+        ACCEPTED => "认证服务器已接受登录请求，尚未检测外网。",
+        OFFLINE => "网络未连接或需要登录。",
+        REJECT => "账号或密码被拒绝，已暂停登录。请修改配置并保存。",
+        MISSING => "请填写密码并保存配置。",
+        STOP => "已停止。",
+        http::DOWN => "暂时无法连接认证服务器，或服务器返回了错误状态。",
+        http::NO_NET => "未找到可用的网卡或网关。",
+        http::BAD => "认证服务器返回了无法识别的数据。",
+        http::TLS => "安全连接失败，已停止本次请求。",
+        "Cannot verify Internet access. No login submitted." => {
+            "无法确认外网连接，未提交登录请求。"
+        }
+        "Login accepted but Internet access has not recovered." => {
+            "登录请求已被接受，但外网尚未恢复。"
+        }
+        _ => "网络状态未知，请稍后重试。",
+    }
+}
