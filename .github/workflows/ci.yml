@@ -39,6 +39,7 @@ jobs:
           mkdir stage/cli
           Copy-Item target/release/szu-net.exe stage/cli/
           Copy-Item config.ini,README.md,LICENSE,THIRD_PARTY_NOTICES.md stage/
+          Copy-Item -Recurse docs stage/
           ./stage/cli/szu-net.exe --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           mkdir dist
@@ -50,6 +51,7 @@ jobs:
           mkdir stage/linux
           cp linux/szu-net.service stage/linux/
           cp target/release/szu-net target/release/szu-net-tray config.ini README.md LICENSE THIRD_PARTY_NOTICES.md stage/
+          cp -r docs stage/
           ./stage/szu-net --version
           ./stage/szu-net-tray --help
           mkdir dist

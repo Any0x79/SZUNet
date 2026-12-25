@@ -7,7 +7,9 @@ use eframe::egui::*;
 use form::*;
 use ksni::blocking::TrayMethods;
 use std::{
+    cell::RefCell,
     path::PathBuf,
+    rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{channel, Receiver, Sender},
@@ -21,12 +23,14 @@ use szu_net::{
     linux, status_zh, Activity, Mode, TrayState,
 };
 enum Event {
+    Open,
+    Quit,
     TrayLost,
     Status(String, TrayState),
     Checked(String, TrayState),
 }
 
-struct Icon(Sender<Event>, TrayState, Context);
+struct Icon(Sender<Event>, TrayState);
 fn frames(bytes: &[u8]) -> Vec<IconData> {
     // Each embedded ICO entry contains a PNG at the requested physical size.
     bytes[6..]
@@ -103,14 +107,31 @@ impl ksni::Tray for Icon {
         pixmaps(self.1)
     }
     fn activate(&mut self, _: i32, _: i32) {
-        self.2.send_viewport_cmd(ViewportCommand::Minimized(false));
-        self.2.send_viewport_cmd(ViewportCommand::Focus);
-        self.2.request_repaint();
+        let _ = self.0.send(Event::Open);
+    }
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        use ksni::menu::StandardItem;
+        vec![
+            StandardItem {
+                label: "打开 SZU Net".into(),
+                activate: Box::new(|i: &mut Self| {
+                    let _ = i.0.send(Event::Open);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "退出程序".into(),
+                activate: Box::new(|i: &mut Self| {
+                    let _ = i.0.send(Event::Quit);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ]
     }
     fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
         let _ = self.0.send(Event::TrayLost);
-        self.2.send_viewport_cmd(ViewportCommand::Minimized(false));
-        self.2.request_repaint();
         false
     }
 }
@@ -177,6 +198,7 @@ struct Desktop {
     rx: Receiver<Event>,
     tray: Option<ksni::blocking::Handle<Icon>>,
     quit: bool,
+    hidden: bool,
 }
 impl Desktop {
     fn new(path: PathBuf) -> Result<Self, &'static str> {
@@ -203,12 +225,28 @@ impl Desktop {
             rx,
             tray,
             quit: false,
+            hidden: false,
         })
     }
-    fn refresh(&mut self) {
-        while let Ok(event) = self.rx.try_recv() {
+    fn refresh(&mut self, ctx: Option<&Context>) {
+        let first = if ctx.is_none() {
+            self.rx.recv_timeout(Duration::from_millis(250)).ok()
+        } else {
+            None
+        };
+        for event in first.into_iter().chain(self.rx.try_iter()) {
             match event {
-                Event::TrayLost => self.tray = None,
+                Event::Quit => self.quit = true,
+                Event::Open | Event::TrayLost => {
+                    if matches!(event, Event::TrayLost) {
+                        self.tray = None;
+                    }
+                    self.hidden = false;
+                    if let Some(ctx) = ctx {
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    }
+                }
                 Event::Checked(_, _) | Event::Status(_, _) => {
                     if matches!(event, Event::Checked(..)) {
                         self.checking = false;
@@ -340,14 +378,54 @@ impl Drop for Desktop {
         }
     }
 }
-impl eframe::App for Desktop {
+// Keep the monitor, config lock and form alive between native windows.
+// Some tiling compositors ignore the standard request to minimize.
+struct Window(Rc<RefCell<Desktop>>);
+impl eframe::App for Window {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.0.borrow_mut().draw(ctx);
+    }
+}
+impl Desktop {
+    fn draw(&mut self, ctx: &Context) {
         ctx.request_repaint_after(Duration::from_millis(250));
-        self.refresh();
-        if ctx.input(|i| i.viewport().close_requested()) && self.tray.is_some() && !self.quit {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        self.refresh(Some(ctx));
+        if ctx.input(|i| i.viewport().close_requested()) {
+            return;
         }
+        if self.quit || ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Q)) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        TopBottomPanel::bottom("window-actions")
+            .frame(
+                Frame::new()
+                    .fill(Color32::WHITE)
+                    .inner_margin(Margin::symmetric(22, 13)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (label, tip) = if self.tray.is_some() {
+                        ("最小化到托盘", "后台继续监控")
+                    } else {
+                        ("最小化", "由桌面环境处理")
+                    };
+                    ui.label(RichText::new(tip).size(13.).color(MUTED));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if action(ui, "退出程序", 94., false) {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                        if action(ui, label, 128., true) {
+                            if self.tray.is_some() {
+                                self.hidden = true;
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            } else {
+                                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                            }
+                        }
+                    });
+                });
+            });
         CentralPanel::default()
             .frame(Frame::new().fill(PAPER).inner_margin(22))
             .show(ctx, |ui| {
@@ -452,74 +530,69 @@ impl eframe::App for Desktop {
                         } else {
                             self.home(ui);
                         }
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(if self.tray.is_some() {
-                                    "关闭窗口将最小化，托盘可恢复"
-                                } else {
-                                    "无系统托盘，关闭窗口即退出"
-                                })
-                                .color(MUTED)
-                                .size(13.),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.button("退出程序").clicked() {
-                                    self.quit = true;
-                                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                                }
-                            });
-                        });
                     });
             });
     }
 }
 fn launch() -> Result<(), String> {
     let mut app = Desktop::new(linux::config_path()?)?;
-    let icon = frames(include_bytes!("../../tray.ico")).pop().unwrap();
-    let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_inner_size([556., 710.])
-            .with_min_inner_size([440., 440.])
-            .with_icon(icon),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "SZU Net",
-        options,
-        Box::new(move |cc| {
-            let mut fonts = FontDefinitions::default();
-            fonts.font_data.insert(
-                "campus".into(),
-                FontData::from_static(include_bytes!("linux/campus.otf")).into(),
-            );
-            for family in fonts.families.values_mut() {
-                family.push("campus".into());
-            }
-            cc.egui_ctx.set_fonts(fonts);
-            cc.egui_ctx.set_visuals(Visuals::light());
-            cc.egui_ctx.style_mut(|style| {
-                style
-                    .text_styles
-                    .insert(TextStyle::Body, FontId::proportional(15.));
-                style
-                    .text_styles
-                    .insert(TextStyle::Button, FontId::proportional(15.));
-                style.visuals.widgets.noninteractive.fg_stroke.color = INK;
-                style.visuals.extreme_bg_color = PAPER;
-                style.visuals.selection.bg_fill = Color32::from_rgb(144, 219, 207);
-            });
-            app.tray = Icon(app.tx.clone(), TrayState::Offline, cc.egui_ctx.clone())
-                .spawn()
-                .ok();
-            Ok(Box::new(app))
-        }),
-    )
-    .map_err(|e| e.to_string())
+    app.tray = Icon(app.tx.clone(), TrayState::Offline).spawn().ok();
+    let state = Rc::new(RefCell::new(app));
+    loop {
+        let window = Window(state.clone());
+        let icon = frames(include_bytes!("../../tray.ico")).pop().unwrap();
+        let options = eframe::NativeOptions {
+            run_and_return: true,
+            viewport: ViewportBuilder::default()
+                .with_inner_size([556., 750.])
+                .with_min_inner_size([440., 440.])
+                .with_icon(icon),
+            ..Default::default()
+        };
+        eframe::run_native(
+            "SZU Net",
+            options,
+            Box::new(move |cc| {
+                let mut fonts = FontDefinitions::default();
+                fonts.font_data.insert(
+                    "campus".into(),
+                    FontData::from_static(include_bytes!("linux/campus.otf")).into(),
+                );
+                for family in fonts.families.values_mut() {
+                    family.push("campus".into());
+                }
+                cc.egui_ctx.set_fonts(fonts);
+                cc.egui_ctx.set_visuals(Visuals::light());
+                cc.egui_ctx.style_mut(|style| {
+                    style
+                        .text_styles
+                        .insert(TextStyle::Body, FontId::proportional(15.));
+                    style
+                        .text_styles
+                        .insert(TextStyle::Button, FontId::proportional(15.));
+                    style.visuals.widgets.noninteractive.fg_stroke.color = INK;
+                    style.visuals.extreme_bg_color = PAPER;
+                    style.visuals.selection.bg_fill = Color32::from_rgb(144, 219, 207);
+                });
+                Ok(Box::new(window))
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+        let mut app = state.borrow_mut();
+        if !app.hidden {
+            return Ok(());
+        }
+        while app.hidden && !app.quit {
+            app.refresh(None);
+        }
+        if app.quit {
+            return Ok(());
+        }
+    }
 }
 pub fn start() {
     match std::env::args().nth(1).as_deref(){
- Some("--help"|"-h")=>println!("szu-net-tray  Linux 桌面版（egui / OpenGL）\n开机自启动：账号设置 → 登录桌面后启动\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini"),
+ Some("--help"|"-h")=>println!("szu-net-tray  Linux 桌面版（egui / OpenGL）\n最小化保留监控，关闭窗口或 Ctrl+Q 退出\n开机自启动：账号设置 → 登录桌面后启动\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini"),
  Some("--font-license")=>println!("{}",include_str!("linux/OFL.txt")),
  Some(_)=>{eprintln!("请使用 szu-net-tray --help");std::process::exit(2);}
  None=>if let Err(e)=launch(){eprintln!("{e}");std::process::exit(1);}
