@@ -1,4 +1,6 @@
 //! Linux desktop: egui renders the interface, ksni handles the optional tray.
+#[path = "linux/autostart.rs"]
+mod autostart;
 #[path = "linux/form.rs"]
 mod form;
 use eframe::egui::*;
@@ -164,6 +166,7 @@ struct Desktop {
     doc: Document,
     form: Form,
     settings: bool,
+    startup: autostart::Startup,
     error: String,
     message: String,
     state: TrayState,
@@ -185,6 +188,7 @@ impl Desktop {
         let tray = None;
         Ok(Self {
             _guard: guard,
+            startup: autostart::Startup::new(&path),
             path,
             doc,
             form,
@@ -395,10 +399,41 @@ impl eframe::App for Desktop {
                                 self.settings = false;
                             }
                             if action(ui, "账号设置", width, self.settings) {
+                                self.startup.refresh();
                                 self.settings = true;
                             }
                         });
                         if self.settings {
+                            ui.horizontal(|ui| {
+                                let enabled = self.startup.enabled;
+                                if action(
+                                    ui,
+                                    if enabled {
+                                        "关闭开机自启动"
+                                    } else {
+                                        "开启开机自启动"
+                                    },
+                                    150.,
+                                    enabled,
+                                ) {
+                                    self.startup.toggle();
+                                }
+                                ui.label(
+                                    RichText::new(if self.startup.enabled {
+                                        "已开启 · 登录桌面后启动"
+                                    } else {
+                                        "已关闭 · 仅当前用户"
+                                    })
+                                    .size(13.)
+                                    .color(MUTED),
+                                );
+                            });
+                            if !self.startup.notice.is_empty() {
+                                ui.colored_label(
+                                    Color32::from_rgb(182, 45, 58),
+                                    self.startup.notice,
+                                );
+                            }
                             if self.form.show(ui, &self.doc) {
                                 match self.form.save(&self.doc, &self.path) {
                                     Ok(doc) => {
@@ -484,7 +519,7 @@ fn launch() -> Result<(), String> {
 }
 pub fn start() {
     match std::env::args().nth(1).as_deref(){
- Some("--help"|"-h")=>println!("szu-net-tray  Linux 桌面版（egui / OpenGL）\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini"),
+ Some("--help"|"-h")=>println!("szu-net-tray  Linux 桌面版（egui / OpenGL）\n开机自启动：账号设置 → 登录桌面后启动\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini"),
  Some("--font-license")=>println!("{}",include_str!("linux/OFL.txt")),
  Some(_)=>{eprintln!("请使用 szu-net-tray --help");std::process::exit(2);}
  None=>if let Err(e)=launch(){eprintln!("{e}");std::process::exit(1);}

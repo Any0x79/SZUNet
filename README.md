@@ -64,6 +64,8 @@ cargo build --locked --release --features linux-lite --bin szu-net-tray --target
 
 跨机器使用建议复制标准版 `target/release/szu-net-tray`。打开「账号设置」，填写账号密码，点「保存并应用」。支持 StatusNotifierItem 时关窗会最小化，可从托盘恢复；没有托盘时关窗会退出。无图形桌面请使用上面的命令行版。
 
+「账号设置」中的「开启开机自启动」仅在当前用户登录 Linux 桌面时生效。点击即写入 `$XDG_CONFIG_HOME/autostart/szu-net.desktop`（默认在 `~/.config/autostart/`），无需另点保存。再次点击可关闭。请先把程序放到固定位置，移动后需关闭再开启。不要同时启用下文的 systemd 监控服务。
+
 配置默认位于 `~/.config/szu-net/config.ini`，遵循 `XDG_CONFIG_HOME`。**Linux 密码明文保存**，新建文件权限为 `600`。请用普通用户运行，不要复制 Windows 的 DPAPI 密文。
 
 ## 常见问题
