@@ -45,7 +45,7 @@ cd target/release
 
 ### 可选桌面版
 
-桌面版用 egui 绘制。界面、中文界面字形、图标和 OpenSSL 随程序编译，无需 GTK、Qt 或另装中文字体。仍需要兼容的 Linux 系统库、系统 CA 证书、X11 或 Wayland 和 OpenGL/EGL 驱动。中文字体为界面子集，不覆盖所有自定义文字。
+桌面版用 egui 绘制。界面、中文界面字形、图标随程序编译，标准版还内置 OpenSSL，无需 GTK、Qt 或另装中文字体。仍需要兼容的 Linux 系统库、系统 CA 证书、X11 或 Wayland 和 OpenGL/EGL 驱动。中文字体为界面子集，不覆盖所有自定义文字。
 
 在仓库根目录用最新稳定版 Rust 构建。Ubuntu / Debian 示例：
 
@@ -55,7 +55,14 @@ cargo build --locked --release --features linux-desktop --bin szu-net-tray
 ./target/release/szu-net-tray
 ```
 
-只需复制 `target/release/szu-net-tray`。打开「账号设置」，填写账号密码，点「保存并应用」。支持 StatusNotifierItem 时关窗会最小化，可从托盘恢复；没有托盘时关窗会退出。无图形桌面请使用上面的命令行版。
+**本机轻量版（可选）**：只把 OpenSSL 改为动态链接，不裁剪桌面功能。Ubuntu / Debian 需另装 `libssl-dev`；运行时需要兼容的系统 OpenSSL。以下命令使用独立输出目录，不覆盖标准版。不要同时启用 `linux-desktop` 或 `--all-features`，否则会内置 OpenSSL。
+
+```sh
+cargo build --locked --release --features linux-lite --bin szu-net-tray --target-dir target/lite
+./target/lite/release/szu-net-tray
+```
+
+跨机器使用建议复制标准版 `target/release/szu-net-tray`。打开「账号设置」，填写账号密码，点「保存并应用」。支持 StatusNotifierItem 时关窗会最小化，可从托盘恢复；没有托盘时关窗会退出。无图形桌面请使用上面的命令行版。
 
 配置默认位于 `~/.config/szu-net/config.ini`，遵循 `XDG_CONFIG_HOME`。**Linux 密码明文保存**，新建文件权限为 `600`。请用普通用户运行，不要复制 Windows 的 DPAPI 密文。
 

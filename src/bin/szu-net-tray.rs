@@ -1,12 +1,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+#[cfg(all(target_os = "linux", feature = "linux-lite"))]
 #[path = "tray/linux.rs"]
 mod desktop;
-#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+#[cfg(all(target_os = "linux", feature = "linux-lite"))]
 fn main() {
     desktop::start()
 }
-#[cfg(not(any(windows, all(target_os = "linux", feature = "linux-desktop"))))]
+#[cfg(not(any(windows, all(target_os = "linux", feature = "linux-lite"))))]
 fn main() {
     eprintln!("请使用 szu-net 命令行，或在 Linux 上用 --features linux-desktop 构建桌面版。");
     std::process::exit(2);

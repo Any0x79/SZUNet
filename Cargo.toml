@@ -26,7 +26,8 @@ windows = { version = "0.58", features = ["Foundation_Numerics", "Win32_Foundati
 if-addrs = "0.13"
 
 [features]
-linux-desktop = ["dep:eframe", "dep:png", "native-tls/vendored", "dep:ksni"]
+linux-desktop = ["linux-lite", "native-tls/vendored"]
+linux-lite = ["dep:eframe", "dep:png", "dep:ksni"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
