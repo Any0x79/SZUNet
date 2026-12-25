@@ -1,7 +1,5 @@
-use gtk::{prelude::*, CheckButton, ComboBoxText, Entry, Grid, Label};
-use szu_net::config::editor::{Document, Fields, IPAD};
-use zeroize::Zeroizing;
-
+use super::*;
+use szu_net::config::editor::{Fields, IPAD};
 const DEVICES: [(&str, &str); 4] = [
     ("iPad", IPAD),
     ("电脑", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
@@ -9,161 +7,186 @@ const DEVICES: [(&str, &str); 4] = [
     ("程序默认", ""),
 ];
 
+pub const INK: Color32 = Color32::from_rgb(21, 38, 60);
+pub const MUTED: Color32 = Color32::from_rgb(81, 101, 119);
+pub const TEAL: Color32 = Color32::from_rgb(0, 113, 101);
+pub const PAPER: Color32 = Color32::from_rgb(240, 245, 247);
+pub fn card() -> Frame {
+    Frame::new()
+        .fill(Color32::WHITE)
+        .corner_radius(16)
+        .inner_margin(20)
+}
+pub fn action(ui: &mut Ui, label: &str, width: f32, primary: bool) -> bool {
+    let (bg, fg) = if primary {
+        (TEAL, Color32::WHITE)
+    } else {
+        (PAPER, INK)
+    };
+    ui.add_sized(
+        [width, 38.],
+        Button::new(RichText::new(label).size(15.).color(fg))
+            .fill(bg)
+            .stroke(Stroke::NONE)
+            .corner_radius(9),
+    )
+    .clicked()
+}
+fn input(ui: &mut Ui, name: &str, value: &mut String, secret: bool, hint: &str) {
+    ui.horizontal(|ui| {
+        ui.add_sized([92., 30.], Label::new(RichText::new(name).color(MUTED)));
+        ui.add_sized(
+            [ui.available_width(), 32.],
+            TextEdit::singleline(value)
+                .password(secret)
+                .hint_text(hint)
+                .margin(vec2(9., 7.)),
+        );
+    });
+}
 pub struct Form {
-    pub grid: Grid,
-    mode: ComboBoxText,
-    device: ComboBoxText,
-    interval: Entry,
-    ua: Entry,
-    names: [Entry; 2],
-    passwords: [Entry; 2],
-    adapters: [Entry; 2],
-    split: CheckButton,
+    pub fields: Fields,
+    device: usize,
+    advanced: bool,
 }
-
-fn row(grid: &Grid, i: i32, title: &str, widget: &impl IsA<gtk::Widget>) -> Label {
-    let label = Label::new(Some(title));
-    label.set_xalign(0.);
-    widget.set_hexpand(true);
-    grid.attach(&label, 0, i, 1, 1);
-    grid.attach(widget, 1, i, 1, 1);
-    label
-}
-fn entry(value: &str) -> Entry {
-    let v = Entry::new();
-    v.set_text(value);
-    v
-}
-
 impl Form {
-    pub fn new(document: &Document) -> Self {
-        let f = &document.fields;
-        let grid = Grid::builder().row_spacing(8).column_spacing(16).build();
-        let mode = ComboBoxText::new();
-        for name in ["自动选择", "宿舍区", "教学区"] {
-            mode.append_text(name);
-        }
-        mode.set_active(Some(f.mode as u32));
-        row(&grid, 0, "登录模式", &mode);
-        let names = f.names.each_ref().map(|v| entry(v));
-        let passwords = document.saved.map(|saved| {
-            let e = Entry::new();
-            e.set_visibility(false);
-            e.set_placeholder_text(Some(if saved {
-                "已保存，留空不修改"
-            } else {
-                "请输入密码"
-            }));
-            e
-        });
-        let account = row(&grid, 1, "校园卡账号", &names[0]);
-        row(&grid, 2, "密码", &passwords[0]);
-        let split = CheckButton::with_label("教学区使用独立账号（取消后共用上方账号）");
-        grid.attach(&split, 0, 3, 2, 1);
-        let teacher = row(&grid, 4, "教学区账号", &names[1]);
-        let password = row(&grid, 5, "教学区密码", &passwords[1]);
-        let device = ComboBoxText::new();
-        for (label, _) in DEVICES {
-            device.append_text(label);
-        }
-        device.append_text("自定义 UA");
-        row(&grid, 6, "设备类型", &device);
-        let preset = DEVICES.iter().position(|(_, value)| *value == f.ua);
-        let ua = entry(if preset.is_none() { &f.ua } else { "" });
-        let custom = row(&grid, 7, "自定义 UA", &ua);
-        let interval = entry(&f.interval);
-        row(&grid, 8, "检测间隔（秒）", &interval);
-        let adapters = f.adapters.each_ref().map(|v| entry(v));
-        row(&grid, 9, "宿舍区网卡", &adapters[0]);
-        row(&grid, 10, "教学区网卡", &adapters[1]);
-        let note = Label::new(Some("网卡填 auto 或接口名。密码明文保存在私有配置中。\n宿舍区使用 HTTP，请仅在可信校园网启用。"));
-        note.set_xalign(0.);
-        note.style_context().add_class("dim-label");
-        grid.attach(&note, 0, 11, 2, 1);
-        grid.show_all();
-        grid.set_no_show_all(true);
-        grid.show();
-
-        let extra = [
-            teacher.upcast::<gtk::Widget>(),
-            password.upcast(),
-            names[1].clone().upcast(),
-            passwords[1].clone().upcast(),
-        ];
-        let toggle = move |button: &CheckButton| {
-            let separate = button.is_active();
-            account.set_text(if separate {
-                "宿舍区账号"
-            } else {
-                "校园卡账号"
-            });
-            for w in &extra {
-                w.set_visible(separate);
-            }
+    pub fn new(d: &Document) -> Self {
+        let f = &d.fields;
+        let fields = Fields {
+            mode: f.mode,
+            interval: f.interval.clone(),
+            ua: f.ua.clone(),
+            split: f.split,
+            names: f.names.clone(),
+            adapters: f.adapters.clone(),
+            passwords: Default::default(),
         };
-        split.set_active(f.split);
-        toggle(&split);
-        split.connect_toggled(toggle);
-        let field = ua.clone();
-        device.connect_changed(move |d| {
-            let visible = d.active() == Some(DEVICES.len() as u32);
-            custom.set_visible(visible);
-            field.set_visible(visible);
-        });
-        device.set_active(Some(preset.unwrap_or(DEVICES.len()) as u32));
         Self {
-            grid,
-            mode,
-            device,
-            interval,
-            ua,
-            names,
-            passwords,
-            adapters,
-            split,
+            fields,
+            device: DEVICES.iter().position(|(_, ua)| *ua == f.ua).unwrap_or(4),
+            advanced: false,
         }
     }
-
-    pub fn fields(&self) -> Result<Fields, &'static str> {
-        let ua = match DEVICES.get(self.device.active().ok_or("请选择设备类型")? as usize) {
-            Some((_, value)) => value.to_string(),
-            None => {
-                let value = self.ua.text().trim().to_owned();
-                if value.is_empty() {
-                    return Err("请输入自定义 UA");
+    pub fn show(&mut self, ui: &mut Ui, d: &Document) -> bool {
+        let f = &mut self.fields;
+        card().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("登录区域").strong().size(17.));
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.;
+                for (i, label) in ["自动选择", "宿舍区", "教学区"].iter().enumerate() {
+                    if action(ui, label, width, f.mode == i) {
+                        f.mode = i;
+                    }
                 }
-                value
+            });
+            ui.checkbox(&mut f.split, "为两个区域分别设置账号");
+            if d.fields.split && !f.split {
+                ui.colored_label(TEAL, "保存后两区将共用下方账号与密码。");
             }
-        };
-        Ok(Fields {
-            mode: self.mode.active().ok_or("请选择登录模式")? as usize,
-            interval: self.interval.text().trim().into(),
-            ua,
-            split: self.split.is_active(),
-            names: self.names.each_ref().map(|e| e.text().to_string()),
-            passwords: self
-                .passwords
-                .each_ref()
-                .map(|e| Zeroizing::new(e.text().to_string())),
-            adapters: self.adapters.each_ref().map(|e| {
-                let name = e.text();
-                if name.trim().is_empty() {
-                    "auto".into()
-                } else {
-                    name.trim().to_owned()
-                }
-            }),
-        })
-    }
-
-    pub fn cleared(&self, doc: &Document) {
-        for (field, saved) in self.passwords.iter().zip(doc.saved) {
-            field.set_text("");
-            field.set_placeholder_text(Some(if saved {
-                "已保存，留空不修改"
+            for i in 0..if f.split { 2 } else { 1 } {
+                ui.push_id(i, |ui| {
+                    if f.split {
+                        ui.strong(["宿舍区", "教学区"][i]);
+                    }
+                    input(ui, "账号", &mut f.names[i], false, "校园卡账号");
+                    input(
+                        ui,
+                        "密码",
+                        &mut f.passwords[i],
+                        true,
+                        if d.saved[i] {
+                            "已保存，留空不修改"
+                        } else {
+                            "请输入密码"
+                        },
+                    );
+                });
+            }
+            ui.separator();
+            input(ui, "间隔（秒）", &mut f.interval, false, "5 – 86400");
+            let caption = if self.advanced {
+                "收起高级设置"
             } else {
-                "请输入密码"
-            }));
-        }
+                "展开高级设置"
+            };
+            ui.toggle_value(&mut self.advanced, caption);
+            if self.advanced {
+                input(ui, "宿舍区网卡", &mut f.adapters[0], false, "auto");
+                input(ui, "教学区网卡", &mut f.adapters[1], false, "auto");
+                let before = self.device;
+                ui.horizontal(|ui| {
+                    ui.label("设备类型");
+                    ComboBox::from_id_salt("device")
+                        .selected_text(DEVICES.get(self.device).map_or("自定义", |x| x.0))
+                        .show_ui(ui, |ui| {
+                            for (i, (name, _)) in DEVICES.iter().enumerate() {
+                                ui.selectable_value(&mut self.device, i, *name);
+                            }
+                            ui.selectable_value(&mut self.device, 4, "自定义");
+                        });
+                });
+                if self.device != before {
+                    f.ua = DEVICES.get(self.device).map_or("", |x| x.1).into();
+                }
+                if self.device == 4 {
+                    input(ui, "自定义 UA", &mut f.ua, false, "User-Agent");
+                }
+            }
+        });
+        ui.label(
+            RichText::new("密码明文存于本机配置。宿舍区使用 HTTP，请仅在可信校园网使用。")
+                .size(13.)
+                .color(MUTED),
+        );
+        action(ui, "保存并应用", ui.available_width(), true)
     }
+    pub fn save(
+        &mut self,
+        doc: &Document,
+        path: &std::path::Path,
+    ) -> Result<Document, &'static str> {
+        let f = &mut self.fields;
+        if self.device == 4 && f.ua.trim().is_empty() {
+            return Err("请填写自定义 UA");
+        }
+        for a in &mut f.adapters {
+            *a = if a.trim().is_empty() {
+                "auto".into()
+            } else {
+                a.trim().into()
+            };
+        }
+        for i in 0..if f.split { 2 } else { 1 } {
+            if f.names[i] != doc.fields.names[i] && f.passwords[i].is_empty() && doc.saved[i] {
+                return Err("更换账号时请重新输入密码");
+            }
+        }
+        doc.save(path, f, 0)?;
+        Document::open(path)
+    }
+}
+
+#[test]
+fn saved_secret_stays_out_of_the_form() {
+    let dir = std::env::temp_dir().join(format!("szu-form-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.ini");
+    let doc = Document::open(&path).unwrap();
+    let mut form = Form::new(&doc);
+    form.fields.names[0] = "test".into();
+    form.fields.passwords[0].push_str("example-only");
+    let doc = form.save(&doc, &path).unwrap();
+    let mut form = Form::new(&doc);
+    assert!(form.fields.passwords.iter().all(|p| p.is_empty()));
+    form.fields.interval = "30".into();
+    let doc = form.save(&doc, &path).unwrap();
+    assert!(config::load(&path, None, None)
+        .unwrap()
+        .iter()
+        .all(|c| c.pass.as_str() == "example-only" && c.interval == 30));
+    form.fields.names[0] = "different".into();
+    assert!(form.save(&doc, &path).is_err());
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }

@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod tui;
 use std::{path::PathBuf, sync::atomic::AtomicBool};
 use szu_net::{config, network, run, Mode};
 fn cli() -> Result<i32, &'static str> {
@@ -5,6 +7,8 @@ fn cli() -> Result<i32, &'static str> {
     let mut path: Option<PathBuf> = None;
     #[cfg(target_os = "linux")]
     let mut init = false;
+    #[cfg(target_os = "linux")]
+    let mut interactive = false;
     let mut mode = Mode::Monitor;
     let mut profile = None;
     let mut interval = None;
@@ -13,6 +17,8 @@ fn cli() -> Result<i32, &'static str> {
             "--config" => path = Some(args.next().ok_or("Missing path")?.into()),
             #[cfg(target_os = "linux")]
             "--init" => init = true,
+            #[cfg(target_os = "linux")]
+            "--tui" => interactive = true,
             "--profile" => {
                 profile = Some(
                     args.next()
@@ -32,7 +38,7 @@ fn cli() -> Result<i32, &'static str> {
             "--help" | "-h" => {
                 println!("szu-net [--config PATH] [--profile teaching|dorm] [--interval SECONDS] [--once | --check]\nszu-net --list-networks | --version");
                 #[cfg(target_os = "linux")]
-                println!("szu-net --init [--config PATH]   创建私有配置，不覆盖已有文件");
+                println!("szu-net --tui [--config PATH]    终端设置与监控\nszu-net --init [--config PATH]   创建私有配置，不覆盖已有文件");
                 return Ok(0);
             }
             "--version" => {
@@ -57,6 +63,13 @@ fn cli() -> Result<i32, &'static str> {
         None if !init && std::path::Path::new("config.ini").exists() => "config.ini".into(),
         None => szu_net::linux::config_path()?,
     };
+    #[cfg(target_os = "linux")]
+    if interactive {
+        if init || mode != Mode::Monitor || profile.is_some() || interval.is_some() {
+            return Err("--tui 只可搭配 --config");
+        }
+        return tui::start(&path);
+    }
     #[cfg(target_os = "linux")]
     if init {
         if mode != Mode::Monitor || profile.is_some() || interval.is_some() {

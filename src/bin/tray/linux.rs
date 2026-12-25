@@ -1,16 +1,14 @@
-//! GTK is confined to the main thread. The monitor can be replaced only after
-//! its old worker has stopped, including any scoped authentication request.
+//! Linux desktop: egui renders the interface, ksni handles the optional tray.
 #[path = "linux/form.rs"]
 mod form;
-use gtk::{glib, prelude::*, Application, ApplicationWindow, Button, Label, Notebook, Orientation};
+use eframe::egui::*;
+use form::*;
 use ksni::blocking::TrayMethods;
 use std::{
-    cell::Cell,
     path::PathBuf,
-    rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{channel, Sender},
+        mpsc::{channel, Receiver, Sender},
         Arc,
     },
     thread,
@@ -20,18 +18,14 @@ use szu_net::{
     config::{self, editor::Document},
     linux, status_zh, Activity, Mode, TrayState,
 };
-
 enum Event {
-    Open,
-    Quit,
     TrayLost,
     Status(String, TrayState),
     Checked(String, TrayState),
-    Apply,
 }
 
-struct Icon(Sender<Event>, TrayState);
-fn frames(bytes: &[u8]) -> Vec<gtk::gdk_pixbuf::Pixbuf> {
+struct Icon(Sender<Event>, TrayState, Context);
+fn frames(bytes: &[u8]) -> Vec<IconData> {
     // Each embedded ICO entry contains a PNG at the requested physical size.
     bytes[6..]
         .chunks_exact(16)
@@ -39,10 +33,17 @@ fn frames(bytes: &[u8]) -> Vec<gtk::gdk_pixbuf::Pixbuf> {
         .map(|e| {
             let size = u32::from_le_bytes(e[8..12].try_into().unwrap()) as usize;
             let start = u32::from_le_bytes(e[12..16].try_into().unwrap()) as usize;
-            let loader = gtk::gdk_pixbuf::PixbufLoader::with_type("png").unwrap();
-            loader.write(&bytes[start..start + size]).unwrap();
-            loader.close().unwrap();
-            loader.pixbuf().unwrap()
+            let mut reader = png::Decoder::new(&bytes[start..start + size])
+                .read_info()
+                .unwrap();
+            let mut rgba = vec![0; reader.output_buffer_size()];
+            let info = reader.next_frame(&mut rgba).unwrap();
+            assert_eq!(info.color_type, png::ColorType::Rgba);
+            IconData {
+                rgba,
+                width: info.width,
+                height: info.height,
+            }
         })
         .collect()
 }
@@ -56,9 +57,9 @@ fn pixmaps(state: TrayState) -> Vec<ksni::Icon> {
     frames(data)
         .into_iter()
         .map(|p| {
-            let width = p.width();
-            let height = p.height();
-            let mut data = p.read_pixel_bytes().as_ref().to_vec();
+            let width = p.width as i32;
+            let height = p.height as i32;
+            let mut data = p.rgba;
             for px in data.chunks_exact_mut(4) {
                 px.rotate_right(1);
             }
@@ -100,10 +101,14 @@ impl ksni::Tray for Icon {
         pixmaps(self.1)
     }
     fn activate(&mut self, _: i32, _: i32) {
-        let _ = self.0.send(Event::Open);
+        self.2.send_viewport_cmd(ViewportCommand::Minimized(false));
+        self.2.send_viewport_cmd(ViewportCommand::Focus);
+        self.2.request_repaint();
     }
     fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
         let _ = self.0.send(Event::TrayLost);
+        self.2.send_viewport_cmd(ViewportCommand::Minimized(false));
+        self.2.request_repaint();
         false
     }
 }
@@ -153,241 +158,335 @@ impl Worker {
     }
 }
 
-fn panel() -> gtk::Box {
-    let b = gtk::Box::new(Orientation::Vertical, 12);
-    b.set_border_width(18);
-    b
+struct Desktop {
+    _guard: std::fs::File,
+    path: PathBuf,
+    doc: Document,
+    form: Form,
+    settings: bool,
+    error: String,
+    message: String,
+    state: TrayState,
+    worker: Option<Worker>,
+    restart: bool,
+    checking: bool,
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+    tray: Option<ksni::blocking::Handle<Icon>>,
+    quit: bool,
 }
-
-fn open(app: &Application, path: PathBuf) -> Result<(), &'static str> {
-    let guard = linux::monitor_lock(&path)?;
-    let document = Document::open(&path)?;
-    let form = form::Form::new(&document);
-    let document = std::cell::RefCell::new(document);
-    let win = ApplicationWindow::builder()
-        .application(app)
-        .title("SZU Net")
-        .default_width(460)
-        .build();
-    let brand = frames(include_bytes!("../../tray.ico"));
-    win.set_icon_list(&brand);
-    let tabs = Notebook::new();
-    win.add(&tabs);
-    let home = panel();
-    let settings = panel();
-    tabs.append_page(&home, Some(&Label::new(Some("运行状态"))));
-    tabs.append_page(&settings, Some(&Label::new(Some("设置"))));
-    let status = Label::new(Some("请先填写校园卡账号和密码"));
-    status.set_line_wrap(true);
-    let details = Label::new(None);
-    details.set_selectable(true);
-    let check = Button::with_label("立即检测");
-    let quit = Button::with_label("退出程序");
-    let note = Label::new(None);
-    note.style_context().add_class("dim-label");
-    home.pack_start(
-        &gtk::Image::from_pixbuf(brand.iter().find(|p| p.width() == 64)),
-        true,
-        true,
-        0,
-    );
-    home.add(&status);
-    home.add(&details);
-    let (tx, rx) = channel();
-    let restart_button = Button::with_label("重新运行");
-    let sender = tx.clone();
-    restart_button.connect_clicked(move |_| {
-        let _ = sender.send(Event::Apply);
-    });
-    home.add(&check);
-    home.add(&restart_button);
-    home.add(&quit);
-    home.pack_end(&note, true, true, 0);
-    let error = Label::new(None);
-    error.set_line_wrap(true);
-    let save = Button::with_label("保存并应用");
-    save.style_context().add_class("suggested-action");
-    settings.add(&form.grid);
-    settings.add(&error);
-    settings.add(&save);
-    let icon = Icon(tx.clone(), TrayState::Offline).spawn().ok();
-    let can_hide = Rc::new(Cell::new(icon.is_some()));
-    let mut shown = TrayState::Offline;
-    let mut refresh = move |state: TrayState| {
-        if shown != state {
-            if let Some(handle) = &icon {
-                handle.update(move |i| i.1 = state);
-            }
-            shown = state;
-        }
-    };
-    let hint = || "没有可用的系统托盘，关闭窗口将退出程序。";
-    note.set_text(if can_hide.get() {
-        "关闭窗口后在托盘继续监控。"
-    } else {
-        hint()
-    });
-    let hide = can_hide.clone();
-    win.connect_delete_event(move |w, _| {
-        if hide.get() {
-            w.hide();
-            glib::Propagation::Stop
-        } else {
-            glib::Propagation::Proceed
-        }
-    });
-    let sender = tx.clone();
-    quit.connect_clicked(move |_| {
-        let _ = sender.send(Event::Quit);
-    });
-    let sender = tx.clone();
-    let p = path.clone();
-    check.connect_clicked(move |btn| {
-        btn.set_sensitive(false);
-        let sender = sender.clone();
-        let p = p.clone();
-        thread::spawn(move || {
-            let result = config::load(&p, None, None).and_then(|c| szu_net::check_access(&c));
-            let state = TrayState::from_result(match &result {
-                Ok((_, m)) => m,
-                Err(e) => e,
-            });
-            let text = match result {
-                Ok((n, m)) => format!(
-                    "{}\n{}   ·   {}   ·   网关 {}",
-                    status_zh(m),
-                    n.id,
-                    n.ip,
-                    n.gateway
-                ),
-                Err(message) if szu_net::no_network(message) => status_zh(message).into(),
-                Err(message) => message.into(),
-            };
-            let _ = sender.send(Event::Checked(text, state));
-        });
-    });
-    let sender = tx.clone();
-    let p = path.clone();
-    let ready = config::load(&path, None, None).is_ok();
-    save.connect_clicked(move |_| {
-        let result = form.fields().and_then(|fields| {
-            document.borrow().save(&p, &fields, 0)?;
-            Document::open(&p)
-        });
-        match result {
-            Ok(doc) => {
-                form.cleared(&doc);
-                document.replace(doc);
-                error.set_text("");
-                let _ = sender.send(Event::Apply);
-            }
-            Err(e) => error.set_text(e),
-        }
-    });
-    win.show_all();
-    check.set_sensitive(ready);
-    if ready {
-        let _ = tx.send(Event::Apply);
-    } else {
-        tabs.set_current_page(Some(1));
+impl Desktop {
+    fn new(path: PathBuf) -> Result<Self, &'static str> {
+        let guard = linux::monitor_lock(&path)?;
+        let doc = Document::open(&path)?;
+        let form = Form::new(&doc);
+        let ready = config::load(&path, None, None).is_ok();
+        let (tx, rx) = channel();
+        let tray = None;
+        Ok(Self {
+            _guard: guard,
+            path,
+            doc,
+            form,
+            settings: !ready,
+            error: String::new(),
+            message: "请填写校园卡账号和密码".into(),
+            state: TrayState::Offline,
+            worker: None,
+            restart: ready,
+            checking: false,
+            tx,
+            rx,
+            tray,
+            quit: false,
+        })
     }
-    let mut worker: Option<Worker> = None;
-    let mut restart = false;
-    glib::timeout_add_local(Duration::from_millis(150), move || {
-        let _keep = &guard;
-        if win.application().is_none() {
-            if let Some(w) = &worker {
-                w.cancel();
-            }
-            return glib::ControlFlow::Break;
-        }
-        for event in rx.try_iter() {
+    fn refresh(&mut self) {
+        while let Ok(event) = self.rx.try_recv() {
             match event {
-                Event::Open => {
-                    tabs.set_current_page(Some(0));
-                    win.present();
-                }
-                Event::Quit => {
-                    if let Some(w) = &worker {
-                        w.cancel();
+                Event::TrayLost => self.tray = None,
+                Event::Checked(_, _) | Event::Status(_, _) => {
+                    if matches!(event, Event::Checked(..)) {
+                        self.checking = false;
                     }
-                    app_quit(&win);
-                    return glib::ControlFlow::Break;
-                }
-                Event::TrayLost => {
-                    can_hide.set(false);
-                    note.set_text(hint());
-                    win.present();
-                }
-                Event::Apply => {
-                    refresh(TrayState::Offline);
-                    tabs.set_current_page(Some(0));
-                    status.set_text("正在应用设置…");
-                    details.set_text("");
-                    if let Some(w) = &worker {
-                        w.cancel();
-                    }
-                    restart = true;
-                }
-                Event::Checked(text, state) => {
-                    refresh(state);
-                    check.set_sensitive(true);
-                    details.set_text(&text);
-                }
-                Event::Status(text, state) if !restart => {
-                    refresh(state);
-                    if let Some((msg, net)) = text.split_once('\n') {
-                        status.set_text(msg);
-                        details.set_text(net);
-                    } else {
-                        status.set_text(&text);
+                    let (Event::Checked(text, state) | Event::Status(text, state)) = event else {
+                        unreachable!()
+                    };
+                    self.message = text;
+                    if self.state != state {
+                        self.state = state;
+                        if let Some(handle) = &self.tray {
+                            handle.update(move |i| i.1 = state);
+                        }
                     }
                 }
-                _ => {}
             }
         }
-        if restart && worker.as_ref().is_none_or(|w| w.task.is_finished()) {
-            worker = Some(Worker::start(path.clone(), tx.clone()));
-            restart = false;
-            check.set_sensitive(true);
+        if self.restart {
+            if let Some(worker) = &self.worker {
+                worker.cancel();
+                if !worker.task.is_finished() {
+                    return;
+                }
+            }
+            self.worker = Some(Worker::start(self.path.clone(), self.tx.clone()));
+            self.restart = false;
+            self.message = "正在检测网络…".into();
         }
-        glib::ControlFlow::Continue
-    });
-    Ok(())
-}
-
-fn app_quit(win: &ApplicationWindow) {
-    if let Some(app) = win.application() {
-        app.quit();
+    }
+    fn check(&mut self) {
+        self.checking = true;
+        let path = self.path.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = config::load(&path, None, None).and_then(|c| szu_net::check_access(&c));
+            let (text, state) = match result {
+                Ok((n, m)) => (
+                    format!(
+                        "{}\n{}   ·   {}   ·   网关 {}",
+                        status_zh(m),
+                        n.id,
+                        n.ip,
+                        n.gateway
+                    ),
+                    TrayState::from_result(m),
+                ),
+                Err(e) => (
+                    if szu_net::no_network(e) {
+                        status_zh(e)
+                    } else {
+                        e
+                    }
+                    .into(),
+                    TrayState::Offline,
+                ),
+            };
+            let _ = tx.send(Event::Checked(text, state));
+        });
+    }
+    fn home(&mut self, ui: &mut Ui) {
+        let accent = match self.state {
+            TrayState::Online => TEAL,
+            TrayState::Retry => Color32::from_rgb(186, 96, 6),
+            TrayState::Failed => Color32::from_rgb(186, 55, 67),
+            TrayState::Offline => MUTED,
+        };
+        card().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(12.);
+                let (r, _) = ui.allocate_exact_size(vec2(104., 104.), Sense::hover());
+                let center = r.center();
+                for (radius, opacity) in [(50., 0.06), (40., 0.12), (31., 1.)] {
+                    ui.painter()
+                        .circle_filled(center, radius, accent.gamma_multiply(opacity));
+                }
+                for (i, h) in [8., 15., 22., 29.].iter().enumerate() {
+                    let x = center.x - 15. + i as f32 * 8.;
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(pos2(x, center.y + 13. - h), vec2(5., *h)),
+                        2.,
+                        Color32::WHITE,
+                    );
+                }
+                ui.label(RichText::new(self.state.label()).size(23.).color(accent));
+                ui.label(RichText::new(&self.message).color(MUTED));
+                ui.add_space(12.);
+            });
+            ui.separator();
+            let f = &self.doc.fields;
+            ui.horizontal(|ui| {
+                ui.label("监控策略");
+                ui.strong(["自动选择", "宿舍区", "教学区"][f.mode]);
+                ui.separator();
+                ui.label(format!("每 {} 秒检测", f.interval));
+            });
+        });
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
+            ui.add_enabled_ui(!self.checking, |ui| {
+                if action(
+                    ui,
+                    if self.checking {
+                        "检测中…"
+                    } else {
+                        "立即检测"
+                    },
+                    width,
+                    true,
+                ) {
+                    self.check();
+                }
+            });
+            if action(ui, "重新运行", width, false) {
+                self.restart = true;
+            }
+        });
+        ui.label(
+            RichText::new("立即检测只检查连通性，不提交密码。")
+                .size(13.)
+                .color(MUTED),
+        );
     }
 }
-
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        if let Some(w) = &self.worker {
+            w.cancel();
+        }
+    }
+}
+impl eframe::App for Desktop {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_millis(250));
+        self.refresh();
+        if ctx.input(|i| i.viewport().close_requested()) && self.tray.is_some() && !self.quit {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+        CentralPanel::default()
+            .frame(Frame::new().fill(PAPER).inner_margin(22))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = vec2(10., 11.);
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        Frame::new()
+                            .fill(INK)
+                            .corner_radius(17)
+                            .inner_margin(18)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new("SZU Net")
+                                                .strong()
+                                                .size(26.)
+                                                .color(Color32::WHITE),
+                                        );
+                                        ui.label(
+                                            RichText::new("深圳大学  /  校园网络")
+                                                .size(13.)
+                                                .color(Color32::from_rgb(166, 207, 215)),
+                                        );
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let (r, _) =
+                                            ui.allocate_exact_size(vec2(100., 54.), Sense::hover());
+                                        for i in 0..19 {
+                                            let x = i as f32;
+                                            let h = 5. + (x * 0.44).sin().abs() * 16.;
+                                            let c = pos2(r.left() + x * 5., r.center().y);
+                                            ui.painter().line_segment(
+                                                [c - vec2(0., h), c + vec2(0., h)],
+                                                Stroke::new(
+                                                    2.5_f32,
+                                                    Color32::from_rgb(95, 219, 195),
+                                                ),
+                                            );
+                                        }
+                                    });
+                                });
+                            });
+                        ui.horizontal(|ui| {
+                            let width = (ui.available_width() - 10.) / 2.;
+                            if action(ui, "运行状态", width, !self.settings) {
+                                self.settings = false;
+                            }
+                            if action(ui, "账号设置", width, self.settings) {
+                                self.settings = true;
+                            }
+                        });
+                        if self.settings {
+                            if self.form.show(ui, &self.doc) {
+                                match self.form.save(&self.doc, &self.path) {
+                                    Ok(doc) => {
+                                        self.form = Form::new(&doc);
+                                        self.doc = doc;
+                                        self.error.clear();
+                                        self.settings = false;
+                                        self.restart = true;
+                                    }
+                                    Err(e) => self.error = e.into(),
+                                }
+                            }
+                            if !self.error.is_empty() {
+                                ui.colored_label(Color32::from_rgb(182, 45, 58), &self.error);
+                            }
+                        } else {
+                            self.home(ui);
+                        }
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(if self.tray.is_some() {
+                                    "关闭窗口将最小化，托盘可恢复"
+                                } else {
+                                    "无系统托盘，关闭窗口即退出"
+                                })
+                                .color(MUTED)
+                                .size(13.),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button("退出程序").clicked() {
+                                    self.quit = true;
+                                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                                }
+                            });
+                        });
+                    });
+            });
+    }
+}
+fn launch() -> Result<(), String> {
+    let mut app = Desktop::new(linux::config_path()?)?;
+    let icon = frames(include_bytes!("../../tray.ico")).pop().unwrap();
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_inner_size([556., 710.])
+            .with_min_inner_size([440., 440.])
+            .with_icon(icon),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "SZU Net",
+        options,
+        Box::new(move |cc| {
+            let mut fonts = FontDefinitions::default();
+            fonts.font_data.insert(
+                "campus".into(),
+                FontData::from_static(include_bytes!("linux/campus.otf")).into(),
+            );
+            for family in fonts.families.values_mut() {
+                family.push("campus".into());
+            }
+            cc.egui_ctx.set_fonts(fonts);
+            cc.egui_ctx.set_visuals(Visuals::light());
+            cc.egui_ctx.style_mut(|style| {
+                style
+                    .text_styles
+                    .insert(TextStyle::Body, FontId::proportional(15.));
+                style
+                    .text_styles
+                    .insert(TextStyle::Button, FontId::proportional(15.));
+                style.visuals.widgets.noninteractive.fg_stroke.color = INK;
+                style.visuals.extreme_bg_color = PAPER;
+                style.visuals.selection.bg_fill = Color32::from_rgb(144, 219, 207);
+            });
+            app.tray = Icon(app.tx.clone(), TrayState::Offline, cc.egui_ctx.clone())
+                .spawn()
+                .ok();
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|e| e.to_string())
+}
 pub fn start() {
-    if let Some(arg) = std::env::args().nth(1) {
-        if arg == "--help" || arg == "-h" {
-            println!("szu-net-tray  Linux 桌面版（GTK 3）\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini");
-            return;
-        }
-        eprintln!("请使用 szu-net-tray --help");
-        std::process::exit(2);
-    }
-    let app = Application::builder()
-        .application_id("cn.edu.szu.SzuNetClient")
-        .build();
-    app.connect_activate(|app| {
-        if let Some(win) = app.active_window() {
-            win.present();
-            return;
-        }
-        if let Err(e) = linux::config_path().and_then(|path| open(app, path)) {
-            let dialog = gtk::MessageDialog::builder()
-                .text(e)
-                .buttons(gtk::ButtonsType::Close)
-                .message_type(gtk::MessageType::Error)
-                .build();
-            dialog.run();
-            dialog.close();
-        }
-    });
-    std::process::exit(app.run().value());
+    match std::env::args().nth(1).as_deref(){
+ Some("--help"|"-h")=>println!("szu-net-tray  Linux 桌面版（egui / OpenGL）\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini"),
+ Some("--font-license")=>println!("{}",include_str!("linux/OFL.txt")),
+ Some(_)=>{eprintln!("请使用 szu-net-tray --help");std::process::exit(2);}
+ None=>if let Err(e)=launch(){eprintln!("{e}");std::process::exit(1);}
+ }
 }

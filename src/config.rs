@@ -154,10 +154,10 @@ pub fn load(path: &Path, profile: Option<&str>, interval: Option<u64>) -> R<Vec<
     Ok(configs)
 }
 
-#[cfg(any(windows, all(target_os = "linux", feature = "linux-desktop")))]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod editor;
 
-#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+#[cfg(target_os = "linux")]
 use crate::linux::write_checked;
 
 fn read_text(path: &Path) -> R<Zeroizing<String>> {

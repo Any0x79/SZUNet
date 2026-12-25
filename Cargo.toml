@@ -26,10 +26,12 @@ windows = { version = "0.58", features = ["Foundation_Numerics", "Win32_Foundati
 if-addrs = "0.13"
 
 [features]
-linux-desktop = ["dep:gtk", "dep:ksni"]
+linux-desktop = ["dep:eframe", "dep:png", "native-tls/vendored", "dep:ksni"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = { version = "0.18", optional = true }
+libc = "0.2"
+eframe = { version="0.31", default-features=false, features=["default_fonts","glow","x11","wayland"], optional=true }
+png = { version="0.17", optional=true }
 ksni = { version = "0.3", features = ["blocking"], optional = true }
 
 [target.'cfg(windows)'.build-dependencies]

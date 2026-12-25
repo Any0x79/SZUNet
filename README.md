@@ -29,15 +29,33 @@ Windows 版用系统自带的 DirectWrite 和 Direct2D 绘制界面，不用另�
 
 ## Linux
 
-在仓库根目录用稳定版 Rust（1.89+）构建。Ubuntu / Debian 示例：
+### 纯终端（SSH / 无桌面）
+
+只需一个 `szu-net` 可执行文件和一份 INI，不用安装 GTK。构建需要 Rust 1.89+、pkg-config、OpenSSL 开发库和 C 工具链。
 
 ```sh
-sudo apt install build-essential pkg-config libssl-dev libgtk-3-dev
-cargo build --locked --release --features linux-desktop
+cargo build --locked --release --bin szu-net
+cd target/release
+./szu-net --tui --config ./config.ini
+```
+
+交互终端默认打开全屏控制台。用 ↑↓ 或 j/k 选择、回车打开，r 重读配置，q 退出。数字键直接进入对应页面（无需回车）。TERM=dumb 或重定向时使用逐行菜单。快捷键：**1** 设置账号、模式和间隔，**2** 查看网卡，**3** 只检测，**4** 登录一次，**5** 持续监控（回车停止），**q** 退出。首次保存自动创建配置，无需先运行 --init。密码输入不回显，但文件中为明文。监控时可能出现辅助锁文件，不是第二份配置。不要把真实密码写进仓库跟踪的模板。
+
+省略 --config 时优先使用当前目录已有的 config.ini，否则使用用户配置目录。无人值守运行请去掉 --tui，保留相同的 --config 参数。
+
+### 可选桌面版
+
+桌面版用 egui 绘制。界面、中文界面字形、图标和 OpenSSL 随程序编译，无需 GTK、Qt 或另装中文字体。仍需要兼容的 Linux 系统库、系统 CA 证书、X11 或 Wayland 和 OpenGL/EGL 驱动。中文字体为界面子集，不覆盖所有自定义文字。
+
+在仓库根目录用最新稳定版 Rust 构建。Ubuntu / Debian 示例：
+
+```sh
+sudo apt install build-essential pkg-config perl
+cargo build --locked --release --features linux-desktop --bin szu-net-tray
 ./target/release/szu-net-tray
 ```
 
-打开「设置」，填账号密码，点「保存并应用」。支持 StatusNotifierItem 的桌面关窗后留在托盘；没有托盘时请最小化，关窗会退出。
+只需复制 `target/release/szu-net-tray`。打开「账号设置」，填写账号密码，点「保存并应用」。支持 StatusNotifierItem 时关窗会最小化，可从托盘恢复；没有托盘时关窗会退出。无图形桌面请使用上面的命令行版。
 
 配置默认位于 `~/.config/szu-net/config.ini`，遵循 `XDG_CONFIG_HOME`。**Linux 密码明文保存**，新建文件权限为 `600`。请用普通用户运行，不要复制 Windows 的 DPAPI 密文。
 
