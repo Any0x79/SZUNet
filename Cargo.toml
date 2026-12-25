@@ -27,10 +27,12 @@ if-addrs = "0.13"
 
 [features]
 linux-desktop = ["linux-lite", "native-tls/vendored"]
-linux-lite = ["dep:eframe", "dep:png", "dep:ksni"]
+linux-lite = ["dep:eframe", "dep:png", "dep:ksni", "dep:raw-window-handle", "dep:wayland-client"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+raw-window-handle = { version = "0.6", optional = true }
+wayland-client = { version = "0.31", features = ["system", "dlopen"], optional = true }
 eframe = { version="0.31", default-features=false, features=["default_fonts","glow","x11","wayland"], optional=true }
 png = { version="0.17", optional=true }
 ksni = { version = "0.3", features = ["blocking"], optional = true }

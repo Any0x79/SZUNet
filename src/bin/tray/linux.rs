@@ -381,21 +381,78 @@ impl Drop for Desktop {
 }
 // Keep the monitor, config lock and form alive between native windows.
 // Some tiling compositors ignore the standard request to minimize.
-struct Window(Rc<RefCell<Desktop>>);
+struct Window {
+    desktop: Rc<RefCell<Desktop>>,
+    unmap: Option<(
+        wayland_client::Connection,
+        wayland_client::protocol::wl_surface::WlSurface,
+    )>,
+}
+
+fn wayland_surface(
+    frame: &eframe::Frame,
+) -> Option<(
+    wayland_client::Connection,
+    wayland_client::protocol::wl_surface::WlSurface,
+)> {
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    use wayland_client::{
+        backend::{Backend, ObjectId},
+        protocol::wl_surface::WlSurface,
+        Connection, Proxy,
+    };
+    let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) = (
+        frame.display_handle().ok()?.as_raw(),
+        frame.window_handle().ok()?.as_raw(),
+    ) else {
+        return None;
+    };
+    // SAFETY: both handles belong to this root window. eframe calls on_exit
+    // before dropping the window. Never keep these borrowed proxies in Desktop.
+    let (backend, id) = unsafe {
+        (
+            Backend::from_foreign_display(display.display.as_ptr().cast()),
+            ObjectId::from_ptr(WlSurface::interface(), window.surface.as_ptr().cast()).ok()?,
+        )
+    };
+    let connection = Connection::from_backend(backend);
+    let surface = WlSurface::from_id(&connection, id).ok()?;
+    Some((connection, surface))
+}
+
 impl eframe::App for Window {
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        self.0.borrow_mut().draw(ctx);
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        let mut app = self.desktop.borrow_mut();
+        app.draw(ctx);
+        if app.hidden && self.unmap.is_none() {
+            self.unmap = wayland_surface(frame);
+        }
+    }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        // winit defers destruction until the next event loop iteration, which
+        // can be hours away in tray mode. Unmap after the final buffer swap.
+        if let Some((connection, surface)) = self.unmap.take() {
+            surface.attach(None, 0, 0);
+            surface.commit();
+            if let Err(err) = connection.flush() {
+                eprintln!("Wayland unmap: {err}");
+            }
+        }
     }
 }
 impl Desktop {
     fn draw(&mut self, ctx: &Context) {
         ctx.request_repaint_after(Duration::from_millis(250));
         self.refresh(Some(ctx));
-        if ctx.input(|i| i.viewport().close_requested()) {
+        if self.quit || ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Q)) {
+            self.quit = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
-        if self.quit || ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Q)) {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            // Let the native window close. Keep the monitor only if the
+            // user can reopen it from the tray (e.g. niri Mod+Q).
+            self.hidden = self.tray.is_some();
             return;
         }
         let colors = palette(ctx.style().visuals.dark_mode);
@@ -415,6 +472,7 @@ impl Desktop {
                     ui.label(RichText::new(tip).size(13.).color(colors.muted));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if action(ui, "退出程序", 94., false) {
+                            self.quit = true;
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
                         if action(ui, label, 128., true) {
@@ -618,7 +676,10 @@ fn launch(to_tray: bool) -> Result<(), String> {
                 return Ok(());
             }
         }
-        let window = Window(state.clone());
+        let window = Window {
+            desktop: state.clone(),
+            unmap: None,
+        };
         let icon = frames(include_bytes!("../../tray.ico")).pop().unwrap();
         let options = eframe::NativeOptions {
             run_and_return: true,
@@ -654,7 +715,7 @@ fn launch(to_tray: bool) -> Result<(), String> {
 pub fn start() {
     let to_tray = match std::env::args().nth(1).as_deref() {
         Some("--help" | "-h") => {
-            println!("szu-net-tray  Linux 桌面版（egui / OpenGL）\n--tray  启动到托盘，无托盘时打开窗口\n最小化保留监控，关闭窗口或 Ctrl+Q 退出\n开机自启动：账号设置 → 登录桌面后启动\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini");
+            println!("szu-net-tray  Linux 桌面版（egui / OpenGL）\n--tray  启动到托盘，无托盘时打开窗口\n关闭窗口（Mod+Q）收进托盘，无托盘时退出；Ctrl+Q 退出程序\n开机自启动：账号设置 → 登录桌面后启动\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini");
             return;
         }
         Some("--font-license") => {
