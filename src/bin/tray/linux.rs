@@ -3,11 +3,10 @@
 mod autostart;
 #[path = "linux/form.rs"]
 mod form;
-use eframe::egui::*;
+use egui::*;
 use form::*;
 use ksni::blocking::TrayMethods;
 use std::{
-    cell::RefCell,
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -228,13 +227,10 @@ impl Desktop {
             hidden: false,
         })
     }
-    fn refresh(&mut self, ctx: Option<&Context>) {
-        let first = if ctx.is_none() {
-            self.rx.recv_timeout(Duration::from_millis(250)).ok()
-        } else {
-            None
-        };
-        for event in first.into_iter().chain(self.rx.try_iter()) {
+    fn refresh(&mut self, ctx: Option<&Context>) -> bool {
+        let mut changed = false;
+        for event in self.rx.try_iter() {
+            changed = true;
             match event {
                 Event::Quit => self.quit = true,
                 Event::Open | Event::TrayLost => {
@@ -268,13 +264,15 @@ impl Desktop {
             if let Some(worker) = &self.worker {
                 worker.cancel();
                 if !worker.task.is_finished() {
-                    return;
+                    return changed;
                 }
             }
             self.worker = Some(Worker::start(self.path.clone(), self.tx.clone()));
             self.restart = false;
             self.message = "正在检测网络…".into();
+            changed = true;
         }
+        changed
     }
     fn check(&mut self) {
         self.checking = true;
@@ -345,31 +343,6 @@ impl Desktop {
                 ui.label(format!("每 {} 秒检测", f.interval));
             });
         });
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
-            ui.add_enabled_ui(!self.checking, |ui| {
-                if action(
-                    ui,
-                    if self.checking {
-                        "检测中…"
-                    } else {
-                        "立即检测"
-                    },
-                    width,
-                    true,
-                ) {
-                    self.check();
-                }
-            });
-            if action(ui, "重新运行", width, false) {
-                self.restart = true;
-            }
-        });
-        ui.label(
-            RichText::new("立即检测只检查连通性，不提交密码。")
-                .size(13.)
-                .color(colors.muted),
-        );
     }
 }
 impl Drop for Desktop {
@@ -379,199 +352,264 @@ impl Drop for Desktop {
         }
     }
 }
-// Keep the monitor, config lock and form alive between native windows.
-// Some tiling compositors ignore the standard request to minimize.
-struct Window {
-    desktop: Rc<RefCell<Desktop>>,
-    unmap: Option<(
-        wayland_client::Connection,
-        wayland_client::protocol::wl_surface::WlSurface,
-    )>,
-}
-
-fn wayland_surface(
-    frame: &eframe::Frame,
-) -> Option<(
-    wayland_client::Connection,
-    wayland_client::protocol::wl_surface::WlSurface,
-)> {
-    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-    use wayland_client::{
-        backend::{Backend, ObjectId},
-        protocol::wl_surface::WlSurface,
-        Connection, Proxy,
-    };
-    let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) = (
-        frame.display_handle().ok()?.as_raw(),
-        frame.window_handle().ok()?.as_raw(),
-    ) else {
-        return None;
-    };
-    // SAFETY: both handles belong to this root window. eframe calls on_exit
-    // before dropping the window. Never keep these borrowed proxies in Desktop.
-    let (backend, id) = unsafe {
-        (
-            Backend::from_foreign_display(display.display.as_ptr().cast()),
-            ObjectId::from_ptr(WlSurface::interface(), window.surface.as_ptr().cast()).ok()?,
-        )
-    };
-    let connection = Connection::from_backend(backend);
-    let surface = WlSurface::from_id(&connection, id).ok()?;
-    Some((connection, surface))
-}
-
-impl eframe::App for Window {
-    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
-        let mut app = self.desktop.borrow_mut();
-        app.draw(ctx);
-        if app.hidden && self.unmap.is_none() {
-            self.unmap = wayland_surface(frame);
-        }
+// Return unused pages after the transient allocations of window creation
+// and destruction, never on the regular repaint timer.
+fn release_idle_pages() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: glibc's thread-safe malloc_trim takes no pointers.
+    unsafe {
+        libc::malloc_trim(0);
     }
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        // winit defers destruction until the next event loop iteration, which
-        // can be hours away in tray mode. Unmap after the final buffer swap.
-        if let Some((connection, surface)) = self.unmap.take() {
-            surface.attach(None, 0, 0);
-            surface.commit();
-            if let Err(err) = connection.flush() {
-                eprintln!("Wayland unmap: {err}");
+}
+
+use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+use std::{num::NonZeroU32, time::Instant};
+use winit::{
+    application::ApplicationHandler,
+    event::WindowEvent,
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle},
+    window::{Window, WindowId},
+};
+
+type ResultBox<T> = Result<T, Box<dyn std::error::Error>>;
+
+// Drop the surface, rasterizer, fonts and window together when entering the tray.
+struct View {
+    surface: softbuffer::Surface<OwnedDisplayHandle, Rc<Window>>,
+    window: Rc<Window>,
+    input: egui_winit::State,
+    ctx: Context,
+    painter: EguiSoftwareRender,
+    repaint: Option<Instant>,
+}
+impl View {
+    fn new(el: &ActiveEventLoop) -> ResultBox<Self> {
+        let icon = frames(include_bytes!("../../tray.ico")).pop().unwrap();
+        let icon = winit::window::Icon::from_rgba(icon.rgba, icon.width, icon.height)?;
+        let window = Rc::new(
+            el.create_window(
+                Window::default_attributes()
+                    .with_title("SZU Net")
+                    .with_window_icon(Some(icon))
+                    .with_inner_size(winit::dpi::LogicalSize::new(556., 750.))
+                    .with_min_inner_size(winit::dpi::LogicalSize::new(440., 440.)),
+            )?,
+        );
+        let display = softbuffer::Context::new(el.owned_display_handle())?;
+        let surface = softbuffer::Surface::new(&display, window.clone())?;
+        let ctx = Context::default();
+        let mut fonts = FontDefinitions::default();
+        fonts.font_data.insert(
+            "campus".into(),
+            FontData::from_static(include_bytes!("linux/campus.otf")).into(),
+        );
+        for family in fonts.families.values_mut() {
+            family.push("campus".into());
+        }
+        ctx.set_fonts(fonts);
+        configure_theme(&ctx, desktop_theme());
+        let input = egui_winit::State::new(
+            ctx.clone(),
+            ViewportId::ROOT,
+            &*window,
+            Some(window.scale_factor() as f32),
+            window.theme(),
+            Some(2048),
+        );
+        window.request_redraw();
+        Ok(Self {
+            surface,
+            window,
+            input,
+            ctx,
+            repaint: None,
+            painter: EguiSoftwareRender::new(ColorFieldOrder::Bgra).with_caching(false),
+        })
+    }
+    fn paint(&mut self, app: &mut Desktop) -> ResultBox<Duration> {
+        let size = self.window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            return Ok(TICK);
+        };
+        let raw = self.input.take_egui_input(&self.window);
+        let out = self.ctx.run_ui(raw, |ui| app.draw(ui));
+        if app.quit || app.hidden {
+            return Ok(TICK);
+        }
+        self.input
+            .handle_platform_output(&self.window, out.platform_output);
+        let root = &out.viewport_output[&ViewportId::ROOT];
+        for cmd in &root.commands {
+            match cmd {
+                ViewportCommand::Minimized(v) => self.window.set_minimized(*v),
+                ViewportCommand::Focus => self.window.focus_window(),
+                _ => {}
+            }
+        }
+        let meshes = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        self.surface.resize(w, h)?;
+        let mut buf = self.surface.buffer_mut()?;
+        buf.fill(0);
+        self.painter.render(
+            &mut BufferMutRef::new(
+                bytemuck::cast_slice_mut(&mut buf),
+                size.width as usize,
+                size.height as usize,
+            ),
+            &meshes,
+            &out.textures_delta,
+            out.pixels_per_point,
+        );
+        self.window.pre_present_notify();
+        buf.present()?;
+        if self.ctx.cumulative_pass_nr() == 2 {
+            release_idle_pages();
+        }
+        Ok(root.repaint_delay)
+    }
+}
+const TICK: Duration = Duration::from_millis(250);
+struct Shell {
+    app: Desktop,
+    view: Option<View>,
+    next: Instant,
+    error: Option<String>,
+}
+impl Shell {
+    fn open(&mut self, el: &ActiveEventLoop) {
+        match View::new(el) {
+            Ok(view) => self.view = Some(view),
+            Err(e) => {
+                self.error = Some(e.to_string());
+                el.exit();
             }
         }
     }
 }
+impl ApplicationHandler for Shell {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.view.is_none() && !self.app.hidden {
+            self.open(el);
+        }
+    }
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(view) = self.view.as_mut().filter(|v| v.window.id() == id) else {
+            return;
+        };
+        match event {
+            WindowEvent::CloseRequested => {
+                self.app.hidden = self.app.tray.is_some();
+                self.app.quit = !self.app.hidden;
+            }
+            WindowEvent::RedrawRequested => match view.paint(&mut self.app) {
+                Ok(delay) => {
+                    let now = Instant::now();
+                    view.repaint = now.checked_add(delay);
+                    self.next = now + delay.min(TICK);
+                }
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    el.exit();
+                }
+            },
+            _ => {
+                if view.input.on_window_event(&view.window, &event).repaint {
+                    view.window.request_redraw();
+                }
+            }
+        }
+        if self.app.quit {
+            el.exit();
+        } else if self.app.hidden {
+            self.view = None;
+            release_idle_pages();
+            self.next = Instant::now() + TICK;
+        }
+    }
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if el.exiting() {
+            return;
+        }
+        if Instant::now() >= self.next {
+            self.next = Instant::now() + TICK;
+            if let Some(view) = &self.view {
+                // Poll worker messages without rasterizing an unchanged window.
+                let changed = self.app.refresh(Some(&view.ctx));
+                if self.app.quit {
+                    el.exit();
+                } else if changed || view.repaint.is_some_and(|at| at <= Instant::now()) {
+                    view.window.request_redraw();
+                } else if let Some(at) = view.repaint {
+                    self.next = self.next.min(at);
+                }
+            } else {
+                self.app.refresh(None);
+                if self.app.quit {
+                    el.exit();
+                } else if !self.app.hidden {
+                    self.open(el);
+                }
+            }
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(self.next));
+    }
+}
+fn wave_height(x: f32, elapsed: f32) -> f32 {
+    let envelope = (x * std::f32::consts::PI / 6.).cos().abs();
+    let fade = (1. - elapsed / 1.8).clamp(0., 1.);
+    let pulse = (elapsed * 10. - x.abs() * 0.72).sin();
+    5. + envelope * (16. + 5. * fade * pulse)
+}
+
+#[test]
+fn wave_moves_then_settles() {
+    assert_ne!(wave_height(0., 0.), wave_height(0., 0.15));
+    for x in 0..=9 {
+        let x = x as f32;
+        assert_eq!(wave_height(x, 0.4), wave_height(-x, 0.4));
+        assert_eq!(wave_height(x, 1.8), wave_height(x, 4.));
+    }
+}
+
 impl Desktop {
-    fn draw(&mut self, ctx: &Context) {
-        ctx.request_repaint_after(Duration::from_millis(250));
+    fn draw(&mut self, root: &mut Ui) {
+        let ctx = &root.ctx().clone();
         self.refresh(Some(ctx));
         if self.quit || ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Q)) {
             self.quit = true;
-            ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
-        if ctx.input(|i| i.viewport().close_requested()) {
-            // Let the native window close. Keep the monitor only if the
-            // user can reopen it from the tray (e.g. niri Mod+Q).
-            self.hidden = self.tray.is_some();
-            return;
-        }
-        let colors = palette(ctx.style().visuals.dark_mode);
-        TopBottomPanel::bottom("window-actions")
+        let colors = palette(ctx.global_style().visuals.dark_mode);
+        Panel::bottom("page-actions")
+            .resizable(false)
             .frame(
                 Frame::new()
                     .fill(colors.card)
                     .inner_margin(Margin::symmetric(22, 13)),
             )
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
+                if self.settings && !self.error.is_empty() {
+                    ui.colored_label(colors.error, &self.error);
+                }
                 ui.horizontal(|ui| {
-                    let (label, tip) = if self.tray.is_some() {
-                        ("最小化到托盘", "后台继续监控")
-                    } else {
-                        ("最小化", "由桌面环境处理")
-                    };
-                    ui.label(RichText::new(tip).size(13.).color(colors.muted));
+                    if self.settings {
+                        let dot = match self.state {
+                            TrayState::Online => colors.accent,
+                            TrayState::Retry => colors.warning,
+                            TrayState::Failed => colors.error,
+                            TrayState::Offline => colors.muted,
+                        };
+                        let (r, _) = ui.allocate_exact_size(vec2(8., 38.), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4., dot);
+                        ui.label(
+                            RichText::new(self.state.label())
+                                .size(13.)
+                                .color(colors.muted),
+                        );
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if action(ui, "退出程序", 94., false) {
-                            self.quit = true;
-                            ctx.send_viewport_cmd(ViewportCommand::Close);
-                        }
-                        if action(ui, label, 128., true) {
-                            if self.tray.is_some() {
-                                self.hidden = true;
-                                ctx.send_viewport_cmd(ViewportCommand::Close);
-                            } else {
-                                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                            }
-                        }
-                    });
-                });
-            });
-        CentralPanel::default()
-            .frame(Frame::new().fill(colors.paper).inner_margin(22))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = vec2(10., 11.);
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        Frame::new()
-                            .fill(HEADER)
-                            .corner_radius(17)
-                            .inner_margin(18)
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new("SZU Net")
-                                                .strong()
-                                                .size(26.)
-                                                .color(Color32::WHITE),
-                                        );
-                                        ui.label(
-                                            RichText::new("深圳大学  /  校园网络")
-                                                .size(13.)
-                                                .color(Color32::from_rgb(166, 207, 215)),
-                                        );
-                                    });
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let (r, _) =
-                                            ui.allocate_exact_size(vec2(100., 54.), Sense::hover());
-                                        // Mirror the envelope so both ends taper to the same height.
-                                        for i in 0..=18 {
-                                            let x = i as f32 - 9.;
-                                            let h = 5.
-                                                + (x * std::f32::consts::PI / 6.).cos().abs() * 16.;
-                                            let c = r.center() + vec2(x * 5., 0.);
-                                            ui.painter().line_segment(
-                                                [c - vec2(0., h), c + vec2(0., h)],
-                                                Stroke::new(
-                                                    2.5_f32,
-                                                    Color32::from_rgb(95, 219, 195),
-                                                ),
-                                            );
-                                        }
-                                    });
-                                });
-                            });
-                        ui.horizontal(|ui| {
-                            let width = (ui.available_width() - 10.) / 2.;
-                            if action(ui, "运行状态", width, !self.settings) {
-                                self.settings = false;
-                            }
-                            if action(ui, "账号设置", width, self.settings) {
-                                self.startup.refresh();
-                                self.settings = true;
-                            }
-                        });
                         if self.settings {
-                            ui.horizontal(|ui| {
-                                let enabled = self.startup.enabled;
-                                if action(
-                                    ui,
-                                    if enabled {
-                                        "关闭开机自启动"
-                                    } else {
-                                        "开启开机自启动"
-                                    },
-                                    150.,
-                                    enabled,
-                                ) {
-                                    self.startup.toggle();
-                                }
-                                ui.label(
-                                    RichText::new(if self.startup.enabled {
-                                        "已开启 · 登录桌面后启动"
-                                    } else {
-                                        "已关闭 · 仅当前用户"
-                                    })
-                                    .size(13.)
-                                    .color(colors.muted),
-                                );
-                            });
-                            if !self.startup.notice.is_empty() {
-                                ui.colored_label(colors.error, self.startup.notice);
-                            }
-                            if self.form.show(ui, &self.doc) {
+                            if action(ui, "保存并应用", 136., true) {
                                 match self.form.save(&self.doc, &self.path) {
                                     Ok(doc) => {
                                         self.form = Form::new(&doc);
@@ -583,9 +621,169 @@ impl Desktop {
                                     Err(e) => self.error = e.into(),
                                 }
                             }
-                            if !self.error.is_empty() {
-                                ui.colored_label(colors.error, &self.error);
+                        } else {
+                            ui.add_enabled_ui(!self.checking, |ui| {
+                                if action(
+                                    ui,
+                                    if self.checking {
+                                        "检测中…"
+                                    } else {
+                                        "立即检测"
+                                    },
+                                    112.,
+                                    true,
+                                ) {
+                                    self.check();
+                                }
+                            });
+                            if action(ui, "重新运行", 96., false) {
+                                self.restart = true;
                             }
+                        }
+                    });
+                });
+            });
+        CentralPanel::default()
+            .frame(Frame::new().fill(colors.paper).inner_margin(22))
+            .show_inside(root, |ui| {
+                ui.spacing_mut().item_spacing = vec2(10., 11.);
+                Frame::new()
+                    .fill(HEADER)
+                    .corner_radius(17)
+                    .inner_margin(18)
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("SZU Net")
+                                        .strong()
+                                        .size(26.)
+                                        .color(Color32::WHITE),
+                                );
+                                ui.label(
+                                    RichText::new("深圳大学  /  校园网络")
+                                        .size(13.)
+                                        .color(Color32::from_rgb(166, 207, 215)),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (r, response) =
+                                    ui.allocate_exact_size(vec2(100., 54.), Sense::hover());
+                                let now = ui.input(|i| i.time);
+                                let trigger =
+                                    (self.settings, response.hovered(), self.state.label());
+                                let key = response.id.with("wave");
+                                let elapsed = ui.data_mut(|data| {
+                                    let (previous, start) =
+                                        data.get_temp(key).unwrap_or((trigger, now));
+                                    let start = if previous != trigger { now } else { start };
+                                    data.insert_temp(key, (trigger, start));
+                                    (now - start) as f32
+                                });
+                                // Brief bursts only: don't keep the CPU rasterizer awake at rest.
+                                if elapsed < 1.8 && ui.is_rect_visible(r) {
+                                    ui.ctx().request_repaint_after(Duration::from_millis(33));
+                                }
+                                for i in 0..=18 {
+                                    let x = i as f32 - 9.;
+                                    let h = wave_height(x, elapsed);
+                                    let c = r.center() + vec2(x * 5., 0.);
+                                    ui.painter().line_segment(
+                                        [c - vec2(0., h), c + vec2(0., h)],
+                                        Stroke::new(2.5_f32, Color32::from_rgb(95, 219, 195)),
+                                    );
+                                }
+                            });
+                        });
+                    });
+                ui.horizontal(|ui| {
+                    // Keep the navigation and both window actions on one row at 440 pt.
+                    let compact = ui.available_width() < 460.;
+                    let tab_width = if compact { 74. } else { 88. };
+                    ui.spacing_mut().item_spacing.x = if compact { 6. } else { 10. };
+                    for (settings, label) in [(false, "运行状态"), (true, "账号设置")] {
+                        let active = self.settings == settings;
+                        let text = RichText::new(label).size(16.).color(if active {
+                            colors.accent
+                        } else {
+                            colors.muted
+                        });
+                        let tab = ui.add_sized(
+                            [tab_width, 38.],
+                            Button::new(text).frame(false).selected(active),
+                        );
+                        if active {
+                            ui.painter().hline(
+                                tab.rect.x_range(),
+                                tab.rect.bottom(),
+                                Stroke::new(2.0_f32, colors.accent),
+                            );
+                        }
+                        if tab.clicked() {
+                            self.settings = settings;
+                            if settings {
+                                self.startup.refresh();
+                            }
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if styled_action(
+                            ui,
+                            "退出程序",
+                            if compact { 82. } else { 96. },
+                            ActionStyle::Exit,
+                        ) {
+                            self.quit = true;
+                        }
+                        let label = if self.tray.is_some() {
+                            "最小化到托盘"
+                        } else {
+                            "最小化"
+                        };
+                        if styled_action(
+                            ui,
+                            label,
+                            if compact { 134. } else { 148. },
+                            ActionStyle::Minimize,
+                        ) {
+                            if self.tray.is_some() {
+                                self.hidden = true;
+                            } else {
+                                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                            }
+                        }
+                    });
+                });
+                ScrollArea::vertical()
+                    .id_salt(("page", self.settings))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if self.settings {
+                            self.form.show(ui, &self.doc);
+                            card(ui).show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let mut enabled = self.startup.enabled;
+                                    if ui.checkbox(&mut enabled, "开机自启动").changed() {
+                                        self.startup.toggle();
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(if self.startup.enabled {
+                                                "已开启 · 登录桌面后启动"
+                                            } else {
+                                                "已关闭 · 仅当前用户"
+                                            })
+                                            .size(13.)
+                                            .color(colors.muted),
+                                        );
+                                    });
+                                });
+                                if !self.startup.notice.is_empty() {
+                                    ui.colored_label(colors.error, self.startup.notice);
+                                }
+                            });
                         } else {
                             self.home(ui);
                         }
@@ -634,14 +832,15 @@ fn system_theme_overrides_fallback() {
     let ctx = Context::default();
     configure_theme(&ctx, Theme::Dark);
     for theme in [None, Some(Theme::Light), Some(Theme::Dark)] {
-        let _ = ctx.run(
+        let _ = ctx.run_ui(
             RawInput {
                 system_theme: theme,
                 ..Default::default()
             },
-            |ctx| {
+            |ui| {
+                let ctx = ui.ctx();
                 let dark = theme != Some(Theme::Light);
-                let style = ctx.style();
+                let style = ctx.global_style();
                 assert_eq!(style.visuals.dark_mode, dark);
                 assert_eq!(style.visuals.extreme_bg_color, palette(dark).paper);
                 assert_eq!(style.visuals.window_fill, palette(dark).card);
@@ -665,57 +864,30 @@ fn launch(to_tray: bool) -> Result<(), String> {
         }
         app.hidden = app.tray.is_some();
     }
-    let state = Rc::new(RefCell::new(app));
-    loop {
-        {
-            let mut app = state.borrow_mut();
-            while app.hidden && !app.quit {
-                app.refresh(None);
-            }
-            if app.quit {
-                return Ok(());
-            }
-        }
-        let window = Window {
-            desktop: state.clone(),
-            unmap: None,
-        };
-        let icon = frames(include_bytes!("../../tray.ico")).pop().unwrap();
-        let options = eframe::NativeOptions {
-            run_and_return: true,
-            viewport: ViewportBuilder::default()
-                .with_inner_size([556., 750.])
-                .with_min_inner_size([440., 440.])
-                .with_icon(icon),
-            ..Default::default()
-        };
-        eframe::run_native(
-            "SZU Net",
-            options,
-            Box::new(move |cc| {
-                let mut fonts = FontDefinitions::default();
-                fonts.font_data.insert(
-                    "campus".into(),
-                    FontData::from_static(include_bytes!("linux/campus.otf")).into(),
-                );
-                for family in fonts.families.values_mut() {
-                    family.push("campus".into());
-                }
-                cc.egui_ctx.set_fonts(fonts);
-                configure_theme(&cc.egui_ctx, desktop_theme());
-                Ok(Box::new(window))
-            }),
-        )
-        .map_err(|e| e.to_string())?;
-        if !state.borrow().hidden {
-            return Ok(());
+    // Avoid connecting to the display until the first activation.
+    while app.hidden && !app.quit {
+        app.refresh(None);
+        if app.hidden && !app.quit {
+            thread::sleep(TICK);
         }
     }
+    if app.quit {
+        return Ok(());
+    }
+    let el = EventLoop::new().map_err(|e| e.to_string())?;
+    let mut shell = Shell {
+        app,
+        view: None,
+        next: Instant::now(),
+        error: None,
+    };
+    el.run_app(&mut shell).map_err(|e| e.to_string())?;
+    shell.error.map_or(Ok(()), Err)
 }
 pub fn start() {
     let to_tray = match std::env::args().nth(1).as_deref() {
         Some("--help" | "-h") => {
-            println!("szu-net-tray  Linux 桌面版（egui / OpenGL）\n--tray  启动到托盘，无托盘时打开窗口\n关闭窗口（Mod+Q）收进托盘，无托盘时退出；Ctrl+Q 退出程序\n开机自启动：账号设置 → 登录桌面后启动\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini");
+            println!("szu-net-tray  Linux 桌面版（egui / CPU）\n--tray  启动到托盘，无托盘时打开窗口\n关闭窗口（Mod+Q）收进托盘，无托盘时退出；Ctrl+Q 退出程序\n开机自启动：账号设置 → 登录桌面后启动\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini");
             return;
         }
         Some("--font-license") => {

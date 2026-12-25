@@ -52,21 +52,97 @@ pub fn card(ui: &Ui) -> Frame {
         .corner_radius(16)
         .inner_margin(20)
 }
+pub enum ActionStyle {
+    Primary,
+    Secondary,
+    Selected,
+    Minimize,
+    Exit,
+}
+
 pub fn action(ui: &mut Ui, label: &str, width: f32, primary: bool) -> bool {
-    let colors = palette(ui.visuals().dark_mode);
-    let (bg, fg) = if primary {
-        (colors.accent, colors.on_accent)
-    } else {
-        (colors.paper, colors.ink)
-    };
-    ui.add_sized(
-        [width, 38.],
-        Button::new(RichText::new(label).size(15.).color(fg))
-            .fill(bg)
-            .stroke(Stroke::NONE)
-            .corner_radius(9),
+    styled_action(
+        ui,
+        label,
+        width,
+        if primary {
+            ActionStyle::Primary
+        } else {
+            ActionStyle::Secondary
+        },
     )
-    .clicked()
+}
+
+pub fn styled_action(ui: &mut Ui, label: &str, width: f32, style: ActionStyle) -> bool {
+    let c = palette(ui.visuals().dark_mode);
+    let outline = |color: Color32| Stroke::new(1.0_f32, color);
+    let (bg, fg, stroke) = match style {
+        ActionStyle::Primary => (c.accent, c.on_accent, Stroke::NONE),
+        ActionStyle::Secondary => (c.paper, c.ink, outline(c.muted.gamma_multiply(0.42))),
+        ActionStyle::Selected | ActionStyle::Minimize => (
+            c.paper.lerp_to_gamma(c.accent, 0.13),
+            c.accent,
+            outline(c.accent.gamma_multiply(0.85)),
+        ),
+        ActionStyle::Exit => (c.card, c.ink, outline(c.muted.gamma_multiply(0.68))),
+    };
+    let minimize = matches!(style, ActionStyle::Minimize);
+    // Measure the icon and label as a single centered group.
+    let mut job = text::LayoutJob::default();
+    job.append(
+        label,
+        if minimize { 22. } else { 0. },
+        TextFormat::simple(FontId::proportional(15.), fg),
+    );
+    let galley = ui.painter().layout_job(job);
+    let text_width = galley.size().x;
+    let button = Button::new(galley).fill(bg).stroke(stroke).corner_radius(9);
+    let response = ui.add_sized([width, 38.], button);
+    if minimize {
+        let center = response.rect.center() - vec2(text_width * 0.5 - 7., 0.);
+        let line = Stroke::new(1.6_f32, fg);
+        let painter = ui.painter();
+        painter.line_segment([center - vec2(0., 7.), center + vec2(0., 2.)], line);
+        painter.add(Shape::line(
+            vec![
+                center - vec2(4., 2.),
+                center + vec2(0., 2.),
+                center + vec2(4., -2.),
+            ],
+            line,
+        ));
+        painter.add(Shape::line(
+            vec![
+                center + vec2(-7., 3.),
+                center + vec2(-7., 7.),
+                center + vec2(7., 7.),
+                center + vec2(7., 3.),
+            ],
+            line,
+        ));
+    }
+    // A quick press should finish the hover fade immediately.
+    let down = response.is_pointer_button_down_on();
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        down || response.hovered(),
+        if down { 0.0 } else { 0.05 },
+    );
+    let press = if down { 1.0 } else { 0.0 };
+    if hover + press > 0. {
+        ui.painter().rect_filled(
+            response.rect,
+            9,
+            fg.gamma_multiply(0.06 * hover + 0.08 * press),
+        );
+        ui.painter().rect_stroke(
+            response.rect,
+            9,
+            Stroke::new(1.5_f32, fg.gamma_multiply(0.5 * hover)),
+            StrokeKind::Inside,
+        );
+    }
+    response.clicked()
 }
 fn input(ui: &mut Ui, name: &str, value: &mut String, secret: bool, hint: &str) {
     ui.horizontal(|ui| {
@@ -106,7 +182,7 @@ impl Form {
             advanced: false,
         }
     }
-    pub fn show(&mut self, ui: &mut Ui, d: &Document) -> bool {
+    pub fn show(&mut self, ui: &mut Ui, d: &Document) {
         let f = &mut self.fields;
         card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -114,7 +190,16 @@ impl Form {
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.;
                 for (i, label) in ["自动选择", "宿舍区", "教学区"].iter().enumerate() {
-                    if action(ui, label, width, f.mode == i) {
+                    if styled_action(
+                        ui,
+                        label,
+                        width,
+                        if f.mode == i {
+                            ActionStyle::Selected
+                        } else {
+                            ActionStyle::Secondary
+                        },
+                    ) {
                         f.mode = i;
                     }
                 }
@@ -181,7 +266,6 @@ impl Form {
                 .size(13.)
                 .color(palette(ui.visuals().dark_mode).muted),
         );
-        action(ui, "保存并应用", ui.available_width(), true)
     }
     pub fn save(
         &mut self,

@@ -41,7 +41,8 @@ SOFTWARE.
 
 ## Linux desktop
 
-The Linux GUI uses eframe/egui (MIT or Apache-2.0), ksni, and an embedded
+The Linux GUI uses egui, egui-winit, winit, egui_software_backend, softbuffer,
+bytemuck, ksni, and an embedded
 Noto Sans CJK SC subset (© 2014–2021 Adobe, SIL OFL 1.1). The font license
 is included in src/bin/tray/linux/OFL.txt and available via
 `szu-net-tray --font-license`. The Linux GUI build includes OpenSSL
