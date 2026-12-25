@@ -1,6 +1,8 @@
 mod auth;
 pub mod config;
 mod http;
+mod monitor;
+pub use monitor::MonitorEvents;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod network;
@@ -35,12 +37,19 @@ pub enum Activity<'a> {
 }
 type Observer<'a> = dyn Fn(Activity<'_>) + Sync + 'a;
 struct Session<'a> {
+    events: Option<&'a MonitorEvents>,
     notify: &'a Observer<'a>,
     c: &'a Config,
     n: &'a Network,
     stop: &'a AtomicBool,
 }
-fn pause(stop: &AtomicBool, seconds: u64) -> R<()> {
+fn pause(stop: &AtomicBool, seconds: u64, events: Option<&MonitorEvents>) -> R<()> {
+    if let Some(e) = events {
+        return e
+            .delay(Duration::from_secs(seconds))
+            .then_some(())
+            .ok_or(STOP);
+    }
     for _ in 0..seconds * 5 {
         if stop.load(Ordering::Relaxed) {
             return Err(STOP);
@@ -216,7 +225,7 @@ impl Session<'_> {
                 return Err(REJECT);
             }
             if !captive {
-                pause(self.stop, 2)?;
+                pause(self.stop, 2, self.events)?;
                 let (online, captive) = self.probe()?;
                 if online {
                     return Ok(ONLINE);
@@ -235,7 +244,7 @@ impl Session<'_> {
         (self.notify)(Activity::Authenticating);
         self.login()?;
         for secs in [2, 4, 8] {
-            pause(self.stop, secs)?;
+            pause(self.stop, secs, self.events)?;
             if c.kind == "teaching" && !self.status()? {
                 continue;
             }
@@ -279,6 +288,7 @@ pub fn check_access(profiles: &[Config]) -> R<(Network, &'static str)> {
         .ok_or(NO_NET)?;
     let stop = AtomicBool::new(false);
     let msg = match (Session {
+        events: None,
         c,
         n: &n,
         stop: &stop,
@@ -299,6 +309,28 @@ pub fn run_observed(
     report: impl Fn(&str, &str) + Sync,
     notify: &Observer<'_>,
 ) -> i32 {
+    run_inner(profiles, mode, stop, report, notify, None)
+}
+
+/// Event-driven monitor. Each launch owns a fresh signal and cancellation flag.
+pub fn run_signaled(profiles: &[Config], events: &MonitorEvents, notify: &Observer<'_>) -> i32 {
+    run_inner(
+        profiles,
+        Mode::Monitor,
+        events.stopped(),
+        |_, _| {},
+        notify,
+        Some(events),
+    )
+}
+fn run_inner(
+    profiles: &[Config],
+    mode: Mode,
+    stop: &AtomicBool,
+    report: impl Fn(&str, &str) + Sync,
+    notify: &Observer<'_>,
+    events: Option<&MonitorEvents>,
+) -> i32 {
     // Auto has one monitor and one status. Never authenticate both zones
     // concurrently or overwrite a verified connection with another zone's error.
     if let [teaching, dorm] = profiles {
@@ -310,6 +342,7 @@ pub fn run_observed(
                     continue;
                 };
                 let session = Session {
+                    events,
                     c,
                     n: &n,
                     stop,
@@ -352,8 +385,11 @@ pub fn run_observed(
                     last = msg;
                 }
             };
+            let mut completed = false;
             while !stop.load(Ordering::Acquire) {
-                if job.as_ref().is_some_and(|j| j.is_finished()) {
+                if completed || (events.is_none() && job.as_ref().is_some_and(|j| j.is_finished()))
+                {
+                    completed = false;
                     let (flags, r) = job.take().unwrap().join().unwrap();
                     paused = flags;
                     if !verified {
@@ -367,6 +403,7 @@ pub fn run_observed(
                         .ok_or(NO_NET)
                         .and_then(|n| {
                             Session {
+                                events,
                                 notify,
                                 c: dorm,
                                 n: &n,
@@ -382,6 +419,7 @@ pub fn run_observed(
                             emit(OFFLINE);
                             let run = &attempt;
                             job = Some(scope.spawn(move || {
+                                let _completion = monitor::Completion(events);
                                 let mut flags = paused;
                                 let r = run(&mut flags, Some(v));
                                 (flags, r)
@@ -393,7 +431,15 @@ pub fn run_observed(
                         next = Instant::now() + period;
                     }
                 }
-                thread::sleep(Duration::from_millis(100));
+                if let Some(signal) = events {
+                    let (check, done) = signal.wait(next.saturating_duration_since(Instant::now()));
+                    completed = done;
+                    if check {
+                        next = Instant::now();
+                    }
+                } else {
+                    thread::sleep(Duration::from_millis(100));
+                }
             }
         });
         return 0;
@@ -403,10 +449,16 @@ pub fn run_observed(
     let mut backoff = 15;
     let mut paused = false;
     while !stop.load(Ordering::Relaxed) {
-        let result = network::select(c)
-            .as_ref()
-            .ok_or(NO_NET)
-            .and_then(|n| Session { c, n, stop, notify }.cycle(mode == Mode::Check, paused));
+        let result = network::select(c).as_ref().ok_or(NO_NET).and_then(|n| {
+            Session {
+                c,
+                n,
+                stop,
+                notify,
+                events,
+            }
+            .cycle(mode == Mode::Check, paused)
+        });
         let msg = result.unwrap_or_else(|s| s);
         if msg == STOP {
             break;
@@ -422,7 +474,12 @@ pub fn run_observed(
         if mode != Mode::Monitor {
             return i32::from(result.is_err());
         }
-        if pause(stop, delay(msg, c.interval, &mut backoff)).is_err() {
+        let seconds = delay(msg, c.interval, &mut backoff);
+        if let Some(signal) = events {
+            if signal.wait(Duration::from_secs(seconds)).0 {
+                backoff = 15;
+            }
+        } else if pause(stop, seconds, None).is_err() {
             break;
         }
     }

@@ -27,8 +27,10 @@ mod tray {
         },
         thread::{self, JoinHandle},
     };
+    mod events;
     mod panel;
-    use szu_net::{config, run_observed, Mode};
+    use std::sync::Arc;
+    use szu_net::{config, run_signaled, MonitorEvents};
     use windows_sys::{
         core::w,
         Win32::{
@@ -43,13 +45,24 @@ mod tray {
         static HOST: std::cell::Cell<HWND> = const { std::cell::Cell::new(null_mut()) };
     }
     const RESTART_MONITOR: u32 = WM_APP + 4;
+    const NETWORK: u32 = WM_APP + 5;
+    const UPDATE: u32 = WM_APP + 6;
+    const FINISHED: u32 = WM_APP + 7;
+    const NETWORK_SETTLE: usize = 4;
+    const CONFIG_SETTLE: usize = 5;
+    const WATCH_RETRY: usize = 6;
+    const RETRY_DHCP: usize = 7;
     const STATUS: u32 = WM_APP + 3;
     const CLASS: *const u16 = w!("SzuNetTrayWindow");
     const TITLE: *const u16 = w!("SZU Net");
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     static STOP: AtomicBool = AtomicBool::new(false);
     static CREATED: AtomicU32 = AtomicU32::new(0);
-    static WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+    struct Worker {
+        events: Arc<MonitorEvents>,
+        thread: JoinHandle<()>,
+    }
+    static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
     }
@@ -74,7 +87,10 @@ mod tray {
     fn launch() {
         STOP.store(false, Ordering::Release);
         panel::reset();
-        *WORKER.lock().unwrap() = Some(thread::spawn(|| {
+        events::post(UPDATE);
+        let events = Arc::new(MonitorEvents::default());
+        let signal = events.clone();
+        let thread = thread::spawn(move || {
             let result = config::load(path(), None, None);
             // Ignore the password encryption write performed during loading.
             *WATCH.lock().unwrap() = (stamp(), false);
@@ -82,11 +98,35 @@ mod tray {
                 Ok(configs) => {
                     let configs = std::sync::Arc::new(configs);
                     panel::started(configs.clone());
-                    run_observed(&configs, Mode::Monitor, &STOP, |_, _| {}, &panel::activity);
+                    events::post(UPDATE);
+                    run_signaled(&configs, &signal, &|event| {
+                        panel::activity(event);
+                        events::post(UPDATE);
+                    });
                 }
                 Err(e) => panel::failed(e),
             }
-        }));
+            events::post(UPDATE);
+            events::post(FINISHED);
+        });
+        *WORKER.lock().unwrap() = Some(Worker { events, thread });
+    }
+    fn cancel() {
+        STOP.store(true, Ordering::Release);
+        if let Some(w) = WORKER.lock().unwrap().as_ref() {
+            w.events.stop();
+        }
+    }
+    fn restart() {
+        cancel();
+        if WORKER.lock().unwrap().is_none() {
+            launch();
+        }
+    }
+    fn recheck() {
+        if let Some(w) = WORKER.lock().unwrap().as_ref() {
+            w.events.recheck();
+        }
     }
     fn startup(toggle: bool) -> std::io::Result<bool> {
         let root = RegKey::predef(HKEY_CURRENT_USER);
@@ -149,28 +189,57 @@ mod tray {
                 _ => {}
             },
             STATUS => panel::open(false),
-            RESTART_MONITOR => {
-                STOP.store(true, Ordering::Release);
-                SetTimer(h, 2, 200, None);
-            }
-            WM_TIMER if w == 3 => {
-                if SHOWN.load(Ordering::Relaxed) != panel::state() as u32 {
-                    icon(h, NIM_MODIFY);
+            RESTART_MONITOR => restart(),
+            FINISHED => {
+                if let Some(worker) = WORKER.lock().unwrap().take() {
+                    let _ = worker.thread.join();
                 }
+                if STOP.load(Ordering::Acquire) {
+                    launch();
+                }
+            }
+            UPDATE => {
+                if SHOWN.load(Ordering::Relaxed) != panel::state() as u32 && !icon(h, NIM_MODIFY) {
+                    SetTimer(h, 1, 2000, None);
+                }
+                panel::update();
+            }
+            NETWORK => {
+                // Coalesce the address/route/WLAN notifications of one switch.
+                KillTimer(h, RETRY_DHCP);
+                SetTimer(h, NETWORK_SETTLE, 2000, None);
+            }
+            WM_POWERBROADCAST => {
+                match w as u32 {
+                    PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL => {
+                        KillTimer(h, RETRY_DHCP);
+                        SetTimer(h, NETWORK_SETTLE, 2000, None);
+                    }
+                    PBT_APMSUSPEND => {
+                        KillTimer(h, NETWORK_SETTLE);
+                        KillTimer(h, RETRY_DHCP);
+                    }
+                    _ => {}
+                }
+                return 1;
+            }
+            WM_TIMER if w == NETWORK_SETTLE => {
+                KillTimer(h, w);
+                recheck();
+                SetTimer(h, RETRY_DHCP, 5000, None);
+            }
+            WM_TIMER if w == RETRY_DHCP => {
+                KillTimer(h, w);
+                if panel::state() == szu_net::TrayState::Offline {
+                    recheck();
+                }
+            }
+            WM_TIMER if w == CONFIG_SETTLE => {
+                KillTimer(h, w);
                 if changed() {
-                    STOP.store(true, Ordering::Release);
-                    SetTimer(h, 2, 200, None);
-                }
-            }
-            WM_TIMER if w == 2 => {
-                let done = WORKER
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_none_or(|t| t.is_finished());
-                if done {
-                    KillTimer(h, 2);
-                    launch()
+                    restart();
+                } else if WATCH.lock().unwrap().1 {
+                    SetTimer(h, CONFIG_SETTLE, 300, None);
                 }
             }
             WM_TIMER if w == 1 => {
@@ -184,7 +253,7 @@ mod tray {
                 }
             }
             WM_DESTROY => {
-                STOP.store(true, Ordering::Release);
+                cancel();
                 icon(h, NIM_DELETE);
                 PostQuitMessage(0);
             }
@@ -280,22 +349,17 @@ mod tray {
             if !icon(h, NIM_ADD) {
                 SetTimer(h, 1, 2000, None);
             }
-            SetTimer(h, 3, 500, None);
+            let mut sources = events::Sources::subscribe(h);
             launch();
             #[cfg(test)]
             assert_ne!(PostMessageW(h, WM_CLOSE, 0, 0), 0);
-            let mut msg = zeroed();
-            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-                if panel::navigate(&msg) {
-                    continue;
-                }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+            sources.dispatch(h);
+            drop(sources);
+            cancel();
+            if let Some(worker) = WORKER.lock().unwrap().take() {
+                let _ = worker.thread.join();
             }
-            STOP.store(true, Ordering::Release);
-            if let Some(t) = WORKER.lock().unwrap().take() {
-                let _ = t.join();
-            }
+            HOST.set(null_mut());
             CloseHandle(mutex);
         }
     }

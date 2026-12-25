@@ -145,6 +145,8 @@ fn manual() {
             Ok((n, msg)) => s.probe(&n, msg),
             Err(e) => s.result(e),
         }
+        drop(s);
+        events::post(UPDATE);
     });
 }
 
@@ -614,6 +616,11 @@ unsafe fn paint_button(d: &DRAWITEMSTRUCT) {
         DrawFocusRect(dc, &r);
     }
 }
+pub(super) unsafe fn update() {
+    if !WINDOW.get().is_null() {
+        refresh();
+    }
+}
 unsafe fn refresh() {
     if PAGE.get() != BASE {
         return;
@@ -833,8 +840,9 @@ unsafe fn save() -> bool {
         }
         Ok(changed) => {
             if changed {
-                // One request via the file watcher. Do not also launch a worker here.
+                // Debounce with any matching directory notification.
                 *WATCH.lock().unwrap() = (stamp(), true);
+                SetTimer(HOST.get(), CONFIG_SETTLE, 300, None);
             }
             reload_form();
             true
@@ -1061,7 +1069,6 @@ pub(super) unsafe fn open(settings: bool) {
         resize(h, GetDpiForWindow(h), None);
         LOADING.set(false);
         theme::sync(h);
-        SetTimer(h, 1, 400, None);
     }
     if IsWindowEnabled(h) == 0 {
         return;
@@ -1100,7 +1107,7 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 switch(BASE);
             }
         }
-        WM_TIMER => refresh(),
+
         WM_CLOSE => {
             close();
         }
