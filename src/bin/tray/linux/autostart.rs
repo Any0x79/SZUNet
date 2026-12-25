@@ -29,7 +29,7 @@ fn entry(exe: &Path) -> Result<String> {
             _ => arg.push(c),
         }
     }
-    Ok(format!("{HEADER}Exec=\"{arg}\"\n"))
+    Ok(format!("{HEADER}Exec=\"{arg}\" --tray\n"))
 }
 
 pub struct Startup {
@@ -142,7 +142,7 @@ fn toggle_private_startup() {
         .read()
         .unwrap()
         .unwrap()
-        .contains("Exec=\"/tmp/SZU Net/100%%/szu-net-tray\""));
+        .contains("Exec=\"/tmp/SZU Net/100%%/szu-net-tray\" --tray\n"));
     if let Ok(status) = std::process::Command::new("desktop-file-validate")
         .arg(&s.path)
         .status()

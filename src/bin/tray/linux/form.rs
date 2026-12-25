@@ -7,21 +7,57 @@ const DEVICES: [(&str, &str); 4] = [
     ("程序默认", ""),
 ];
 
-pub const INK: Color32 = Color32::from_rgb(21, 38, 60);
-pub const MUTED: Color32 = Color32::from_rgb(81, 101, 119);
-pub const TEAL: Color32 = Color32::from_rgb(0, 113, 101);
-pub const PAPER: Color32 = Color32::from_rgb(240, 245, 247);
-pub fn card() -> Frame {
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub paper: Color32,
+    pub card: Color32,
+    pub ink: Color32,
+    pub muted: Color32,
+    pub accent: Color32,
+    pub on_accent: Color32,
+    pub warning: Color32,
+    pub error: Color32,
+}
+
+pub const HEADER: Color32 = Color32::from_rgb(21, 38, 60);
+pub fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            paper: Color32::from_rgb(13, 21, 32),
+            card: Color32::from_rgb(27, 40, 56),
+            ink: Color32::from_rgb(230, 239, 246),
+            muted: Color32::from_rgb(166, 187, 205),
+            accent: Color32::from_rgb(95, 219, 195),
+            on_accent: Color32::from_rgb(7, 38, 39),
+            warning: Color32::from_rgb(255, 192, 102),
+            error: Color32::from_rgb(255, 143, 151),
+        }
+    } else {
+        Palette {
+            paper: Color32::from_rgb(240, 245, 247),
+            card: Color32::WHITE,
+            ink: HEADER,
+            muted: Color32::from_rgb(81, 101, 119),
+            accent: Color32::from_rgb(0, 113, 101),
+            on_accent: Color32::WHITE,
+            warning: Color32::from_rgb(168, 83, 4),
+            error: Color32::from_rgb(182, 45, 58),
+        }
+    }
+}
+
+pub fn card(ui: &Ui) -> Frame {
     Frame::new()
-        .fill(Color32::WHITE)
+        .fill(palette(ui.visuals().dark_mode).card)
         .corner_radius(16)
         .inner_margin(20)
 }
 pub fn action(ui: &mut Ui, label: &str, width: f32, primary: bool) -> bool {
+    let colors = palette(ui.visuals().dark_mode);
     let (bg, fg) = if primary {
-        (TEAL, Color32::WHITE)
+        (colors.accent, colors.on_accent)
     } else {
-        (PAPER, INK)
+        (colors.paper, colors.ink)
     };
     ui.add_sized(
         [width, 38.],
@@ -34,7 +70,10 @@ pub fn action(ui: &mut Ui, label: &str, width: f32, primary: bool) -> bool {
 }
 fn input(ui: &mut Ui, name: &str, value: &mut String, secret: bool, hint: &str) {
     ui.horizontal(|ui| {
-        ui.add_sized([92., 30.], Label::new(RichText::new(name).color(MUTED)));
+        ui.add_sized(
+            [92., 30.],
+            Label::new(RichText::new(name).color(palette(ui.visuals().dark_mode).muted)),
+        );
         ui.add_sized(
             [ui.available_width(), 32.],
             TextEdit::singleline(value)
@@ -69,7 +108,7 @@ impl Form {
     }
     pub fn show(&mut self, ui: &mut Ui, d: &Document) -> bool {
         let f = &mut self.fields;
-        card().show(ui, |ui| {
+        card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.label(RichText::new("登录区域").strong().size(17.));
             ui.horizontal(|ui| {
@@ -82,7 +121,10 @@ impl Form {
             });
             ui.checkbox(&mut f.split, "为两个区域分别设置账号");
             if d.fields.split && !f.split {
-                ui.colored_label(TEAL, "保存后两区将共用下方账号与密码。");
+                ui.colored_label(
+                    palette(ui.visuals().dark_mode).accent,
+                    "保存后两区将共用下方账号与密码。",
+                );
             }
             for i in 0..if f.split { 2 } else { 1 } {
                 ui.push_id(i, |ui| {
@@ -137,7 +179,7 @@ impl Form {
         ui.label(
             RichText::new("密码明文存于本机配置。宿舍区使用 HTTP，请仅在可信校园网使用。")
                 .size(13.)
-                .color(MUTED),
+                .color(palette(ui.visuals().dark_mode).muted),
         );
         action(ui, "保存并应用", ui.available_width(), true)
     }

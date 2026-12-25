@@ -307,13 +307,14 @@ impl Desktop {
         });
     }
     fn home(&mut self, ui: &mut Ui) {
+        let colors = palette(ui.visuals().dark_mode);
         let accent = match self.state {
-            TrayState::Online => TEAL,
-            TrayState::Retry => Color32::from_rgb(186, 96, 6),
-            TrayState::Failed => Color32::from_rgb(186, 55, 67),
-            TrayState::Offline => MUTED,
+            TrayState::Online => colors.accent,
+            TrayState::Retry => colors.warning,
+            TrayState::Failed => colors.error,
+            TrayState::Offline => colors.muted,
         };
-        card().show(ui, |ui| {
+        card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.vertical_centered(|ui| {
                 ui.add_space(12.);
@@ -328,11 +329,11 @@ impl Desktop {
                     ui.painter().rect_filled(
                         Rect::from_min_size(pos2(x, center.y + 13. - h), vec2(5., *h)),
                         2.,
-                        Color32::WHITE,
+                        colors.on_accent,
                     );
                 }
                 ui.label(RichText::new(self.state.label()).size(23.).color(accent));
-                ui.label(RichText::new(&self.message).color(MUTED));
+                ui.label(RichText::new(&self.message).color(colors.muted));
                 ui.add_space(12.);
             });
             ui.separator();
@@ -367,7 +368,7 @@ impl Desktop {
         ui.label(
             RichText::new("立即检测只检查连通性，不提交密码。")
                 .size(13.)
-                .color(MUTED),
+                .color(colors.muted),
         );
     }
 }
@@ -397,10 +398,11 @@ impl Desktop {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
+        let colors = palette(ctx.style().visuals.dark_mode);
         TopBottomPanel::bottom("window-actions")
             .frame(
                 Frame::new()
-                    .fill(Color32::WHITE)
+                    .fill(colors.card)
                     .inner_margin(Margin::symmetric(22, 13)),
             )
             .show(ctx, |ui| {
@@ -410,7 +412,7 @@ impl Desktop {
                     } else {
                         ("最小化", "由桌面环境处理")
                     };
-                    ui.label(RichText::new(tip).size(13.).color(MUTED));
+                    ui.label(RichText::new(tip).size(13.).color(colors.muted));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if action(ui, "退出程序", 94., false) {
                             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -427,14 +429,14 @@ impl Desktop {
                 });
             });
         CentralPanel::default()
-            .frame(Frame::new().fill(PAPER).inner_margin(22))
+            .frame(Frame::new().fill(colors.paper).inner_margin(22))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(10., 11.);
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         Frame::new()
-                            .fill(INK)
+                            .fill(HEADER)
                             .corner_radius(17)
                             .inner_margin(18)
                             .show(ui, |ui| {
@@ -456,10 +458,12 @@ impl Desktop {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         let (r, _) =
                                             ui.allocate_exact_size(vec2(100., 54.), Sense::hover());
-                                        for i in 0..19 {
-                                            let x = i as f32;
-                                            let h = 5. + (x * 0.44).sin().abs() * 16.;
-                                            let c = pos2(r.left() + x * 5., r.center().y);
+                                        // Mirror the envelope so both ends taper to the same height.
+                                        for i in 0..=18 {
+                                            let x = i as f32 - 9.;
+                                            let h = 5.
+                                                + (x * std::f32::consts::PI / 6.).cos().abs() * 16.;
+                                            let c = r.center() + vec2(x * 5., 0.);
                                             ui.painter().line_segment(
                                                 [c - vec2(0., h), c + vec2(0., h)],
                                                 Stroke::new(
@@ -503,14 +507,11 @@ impl Desktop {
                                         "已关闭 · 仅当前用户"
                                     })
                                     .size(13.)
-                                    .color(MUTED),
+                                    .color(colors.muted),
                                 );
                             });
                             if !self.startup.notice.is_empty() {
-                                ui.colored_label(
-                                    Color32::from_rgb(182, 45, 58),
-                                    self.startup.notice,
-                                );
+                                ui.colored_label(colors.error, self.startup.notice);
                             }
                             if self.form.show(ui, &self.doc) {
                                 match self.form.save(&self.doc, &self.path) {
@@ -525,7 +526,7 @@ impl Desktop {
                                 }
                             }
                             if !self.error.is_empty() {
-                                ui.colored_label(Color32::from_rgb(182, 45, 58), &self.error);
+                                ui.colored_label(colors.error, &self.error);
                             }
                         } else {
                             self.home(ui);
@@ -534,11 +535,89 @@ impl Desktop {
             });
     }
 }
-fn launch() -> Result<(), String> {
+// Some Wayland compositors do not supply a theme to winit.
+fn desktop_theme() -> Theme {
+    let preference = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+        .output();
+    match preference {
+        Ok(output) if output.status.success() && output.stdout.trim_ascii() == b"'prefer-dark'" => {
+            Theme::Dark
+        }
+        _ => Theme::Light,
+    }
+}
+
+fn configure_theme(ctx: &Context, fallback: Theme) {
+    ctx.options_mut(|o| o.fallback_theme = fallback);
+    ctx.set_theme(ThemePreference::System);
+    ctx.all_styles_mut(|style| {
+        for id in [TextStyle::Body, TextStyle::Button] {
+            style.text_styles.insert(id, FontId::proportional(15.));
+        }
+        let v = &mut style.visuals;
+        let colors = palette(v.dark_mode);
+        v.widgets.noninteractive.fg_stroke.color = colors.ink;
+        v.extreme_bg_color = colors.paper;
+        v.window_fill = colors.card;
+        v.panel_fill = colors.card;
+        v.selection.bg_fill = if v.dark_mode {
+            Color32::from_rgb(20, 88, 87)
+        } else {
+            Color32::from_rgb(144, 219, 207)
+        };
+        v.selection.stroke.color = colors.ink;
+        v.hyperlink_color = colors.accent;
+    });
+}
+
+#[test]
+fn system_theme_overrides_fallback() {
+    let ctx = Context::default();
+    configure_theme(&ctx, Theme::Dark);
+    for theme in [None, Some(Theme::Light), Some(Theme::Dark)] {
+        let _ = ctx.run(
+            RawInput {
+                system_theme: theme,
+                ..Default::default()
+            },
+            |ctx| {
+                let dark = theme != Some(Theme::Light);
+                let style = ctx.style();
+                assert_eq!(style.visuals.dark_mode, dark);
+                assert_eq!(style.visuals.extreme_bg_color, palette(dark).paper);
+                assert_eq!(style.visuals.window_fill, palette(dark).card);
+            },
+        );
+    }
+}
+
+fn launch(to_tray: bool) -> Result<(), String> {
     let mut app = Desktop::new(linux::config_path()?)?;
-    app.tray = Icon(app.tx.clone(), TrayState::Offline).spawn().ok();
+    // The desktop panel can start a few seconds after XDG autostart.
+    let register = || Icon(app.tx.clone(), TrayState::Offline).spawn().ok();
+    app.tray = register();
+    if to_tray {
+        for _ in 0..10 {
+            if app.tray.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(500));
+            app.tray = register();
+        }
+        app.hidden = app.tray.is_some();
+    }
     let state = Rc::new(RefCell::new(app));
     loop {
+        {
+            let mut app = state.borrow_mut();
+            while app.hidden && !app.quit {
+                app.refresh(None);
+            }
+            if app.quit {
+                return Ok(());
+            }
+        }
         let window = Window(state.clone());
         let icon = frames(include_bytes!("../../tray.ico")).pop().unwrap();
         let options = eframe::NativeOptions {
@@ -562,39 +641,35 @@ fn launch() -> Result<(), String> {
                     family.push("campus".into());
                 }
                 cc.egui_ctx.set_fonts(fonts);
-                cc.egui_ctx.set_visuals(Visuals::light());
-                cc.egui_ctx.style_mut(|style| {
-                    style
-                        .text_styles
-                        .insert(TextStyle::Body, FontId::proportional(15.));
-                    style
-                        .text_styles
-                        .insert(TextStyle::Button, FontId::proportional(15.));
-                    style.visuals.widgets.noninteractive.fg_stroke.color = INK;
-                    style.visuals.extreme_bg_color = PAPER;
-                    style.visuals.selection.bg_fill = Color32::from_rgb(144, 219, 207);
-                });
+                configure_theme(&cc.egui_ctx, desktop_theme());
                 Ok(Box::new(window))
             }),
         )
         .map_err(|e| e.to_string())?;
-        let mut app = state.borrow_mut();
-        if !app.hidden {
-            return Ok(());
-        }
-        while app.hidden && !app.quit {
-            app.refresh(None);
-        }
-        if app.quit {
+        if !state.borrow().hidden {
             return Ok(());
         }
     }
 }
 pub fn start() {
-    match std::env::args().nth(1).as_deref(){
- Some("--help"|"-h")=>println!("szu-net-tray  Linux 桌面版（egui / OpenGL）\n最小化保留监控，关闭窗口或 Ctrl+Q 退出\n开机自启动：账号设置 → 登录桌面后启动\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini"),
- Some("--font-license")=>println!("{}",include_str!("linux/OFL.txt")),
- Some(_)=>{eprintln!("请使用 szu-net-tray --help");std::process::exit(2);}
- None=>if let Err(e)=launch(){eprintln!("{e}");std::process::exit(1);}
- }
+    let to_tray = match std::env::args().nth(1).as_deref() {
+        Some("--help" | "-h") => {
+            println!("szu-net-tray  Linux 桌面版（egui / OpenGL）\n--tray  启动到托盘，无托盘时打开窗口\n最小化保留监控，关闭窗口或 Ctrl+Q 退出\n开机自启动：账号设置 → 登录桌面后启动\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini");
+            return;
+        }
+        Some("--font-license") => {
+            println!("{}", include_str!("linux/OFL.txt"));
+            return;
+        }
+        Some("--tray") => true,
+        None => false,
+        Some(_) => {
+            eprintln!("请使用 szu-net-tray --help");
+            std::process::exit(2);
+        }
+    };
+    if let Err(e) = launch(to_tray) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
 }
