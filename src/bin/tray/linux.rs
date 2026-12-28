@@ -3,11 +3,13 @@
 mod autostart;
 #[path = "linux/form.rs"]
 mod form;
+use autostart::Shortcut;
 use egui::*;
 use form::*;
 use ksni::blocking::TrayMethods;
 use std::{
-    path::PathBuf,
+    os::unix::{fs::FileTypeExt, net::UnixDatagram},
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -186,7 +188,9 @@ struct Desktop {
     doc: Document,
     form: Form,
     settings: bool,
-    startup: autostart::Startup,
+    startup: Shortcut,
+    menu: Option<Shortcut>,
+    activation: Option<UnixDatagram>,
     error: String,
     message: String,
     state: TrayState,
@@ -209,7 +213,9 @@ impl Desktop {
         let tray = None;
         Ok(Self {
             _guard: guard,
-            startup: autostart::Startup::new(&path),
+            startup: Shortcut::startup(&path),
+            menu: Shortcut::menu(),
+            activation: listen_for_open(&path).ok(),
             path,
             doc,
             form,
@@ -229,6 +235,12 @@ impl Desktop {
     }
     fn refresh(&mut self, ctx: Option<&Context>) -> bool {
         let mut changed = false;
+        if let Some(socket) = &self.activation {
+            let mut msg = [0; 5];
+            if socket.recv(&mut msg).ok() == Some(4) && &msg[..4] == b"open" {
+                let _ = self.tx.send(Event::Open);
+            }
+        }
         for event in self.rx.try_iter() {
             changed = true;
             match event {
@@ -347,6 +359,9 @@ impl Desktop {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
+        if self.activation.is_some() {
+            remove_socket(&self.path.with_extension("open.sock"));
+        }
         if let Some(w) = &self.worker {
             w.cancel();
         }
@@ -724,6 +739,9 @@ impl Desktop {
                             self.settings = settings;
                             if settings {
                                 self.startup.refresh();
+                                if let Some(menu) = &mut self.menu {
+                                    menu.refresh();
+                                }
                             }
                         }
                     }
@@ -763,25 +781,17 @@ impl Desktop {
                             self.form.show(ui, &self.doc);
                             card(ui).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    let mut enabled = self.startup.enabled;
-                                    if ui.checkbox(&mut enabled, "开机自启动").changed() {
-                                        self.startup.toggle();
-                                    }
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(if self.startup.enabled {
-                                                "已开启 · 登录桌面后启动"
-                                            } else {
-                                                "已关闭 · 仅当前用户"
-                                            })
-                                            .size(13.)
-                                            .color(colors.muted),
-                                        );
-                                    });
-                                });
-                                if !self.startup.notice.is_empty() {
-                                    ui.colored_label(colors.error, self.startup.notice);
+                                shortcut_row(
+                                    ui,
+                                    &mut self.startup,
+                                    "开机自启动",
+                                    "已开启 · 登录桌面后启动",
+                                );
+                                ui.separator();
+                                if let Some(menu) = &mut self.menu {
+                                    shortcut_row(ui, menu, "加入应用菜单", "已开启 · 仅当前用户");
+                                } else {
+                                    ui.colored_label(colors.error, "无法读取应用菜单目录");
                                 }
                             });
                         } else {
@@ -791,6 +801,27 @@ impl Desktop {
             });
     }
 }
+fn shortcut_row(ui: &mut Ui, shortcut: &mut Shortcut, label: &str, on: &str) {
+    let colors = palette(ui.visuals().dark_mode);
+    ui.horizontal(|ui| {
+        let mut enabled = shortcut.enabled;
+        if ui.checkbox(&mut enabled, label).changed() {
+            shortcut.toggle();
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let status = if shortcut.enabled {
+                on
+            } else {
+                "已关闭 · 仅当前用户"
+            };
+            ui.label(RichText::new(status).size(13.).color(colors.muted));
+        });
+    });
+    if !shortcut.notice.is_empty() {
+        ui.colored_label(colors.error, shortcut.notice);
+    }
+}
+
 // Some Wayland compositors do not supply a theme to winit.
 fn desktop_theme() -> Theme {
     let preference = std::process::Command::new("gsettings")
@@ -849,8 +880,58 @@ fn system_theme_overrides_fallback() {
     }
 }
 
+// The monitor lock is held while creating and removing this per-config socket.
+// A launcher click may only ask the existing tray to show its window.
+fn remove_socket(path: &Path) {
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_socket())
+    {
+        let _ = std::fs::remove_file(path);
+    }
+}
+fn listen_for_open(config: &Path) -> std::io::Result<UnixDatagram> {
+    let path = config.with_extension("open.sock");
+    remove_socket(&path);
+    let socket = UnixDatagram::bind(path)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+fn request_open(config: &Path) -> std::io::Result<()> {
+    let socket = UnixDatagram::unbound()?;
+    socket.set_nonblocking(true)?;
+    socket.send_to(b"open", config.with_extension("open.sock"))?;
+    Ok(())
+}
+
+#[test]
+fn menu_reopens_running_tray() {
+    let dir = std::env::temp_dir().join(format!("szu-open-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.ini");
+    let mut app = Desktop::new(path.clone()).unwrap();
+    app.hidden = true;
+    assert!(Desktop::new(path.clone()).is_err());
+    request_open(&path).unwrap();
+    assert!(app.refresh(None));
+    assert!(!app.hidden && app.worker.is_none());
+    drop(app);
+    let socket = path.with_extension("open.sock");
+    assert!(!socket.exists());
+    std::fs::write(&socket, "unmanaged").unwrap();
+    // Check the socket conflict directly, without reacquiring the monitor lock.
+    assert!(listen_for_open(&path).is_err());
+    assert_eq!(std::fs::read_to_string(socket).unwrap(), "unmanaged");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn launch(to_tray: bool) -> Result<(), String> {
-    let mut app = Desktop::new(linux::config_path()?)?;
+    let path = linux::config_path()?;
+    let mut app = match Desktop::new(path.clone()) {
+        Ok(app) => app,
+        Err(_) if !to_tray && request_open(&path).is_ok() => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
     // The desktop panel can start a few seconds after XDG autostart.
     let register = || Icon(app.tx.clone(), TrayState::Offline).spawn().ok();
     app.tray = register();
@@ -887,7 +968,7 @@ fn launch(to_tray: bool) -> Result<(), String> {
 pub fn start() {
     let to_tray = match std::env::args().nth(1).as_deref() {
         Some("--help" | "-h") => {
-            println!("szu-net-tray  Linux 桌面版（egui / CPU）\n--tray  启动到托盘，无托盘时打开窗口\n关闭窗口（Mod+Q）收进托盘，无托盘时退出；Ctrl+Q 退出程序\n开机自启动：账号设置 → 登录桌面后启动\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini");
+            println!("szu-net-tray  Linux 桌面版（egui / CPU）\n--tray  启动到托盘，无托盘时打开窗口\n关闭窗口（Mod+Q）收进托盘，无托盘时退出；Ctrl+Q 退出程序\n开机自启动和加入应用菜单：账号设置\n配置：$XDG_CONFIG_HOME/szu-net/config.ini，默认 ~/.config/szu-net/config.ini");
             return;
         }
         Some("--font-license") => {
