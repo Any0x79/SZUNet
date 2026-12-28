@@ -8,7 +8,7 @@ pub struct Network {
     pub index: u32,
     pub auto_eligible: bool,
 }
-fn valid(ip: Ipv4Addr) -> bool {
+pub(crate) fn valid(ip: Ipv4Addr) -> bool {
     !ip.is_loopback()
         && !ip.is_unspecified()
         && !ip.is_link_local()
@@ -35,16 +35,19 @@ pub fn select(c: &Config) -> Option<Network> {
 }
 
 #[cfg(windows)]
-pub fn list() -> Vec<Network> {
-    use windows_sys::Win32::{NetworkManagement::IpHelper::*, Networking::WinSock::*};
-    unsafe fn addr(p: *const SOCKADDR) -> Option<Ipv4Addr> {
-        if p.is_null() || (*p).sa_family != AF_INET {
-            return None;
-        }
-        let raw = (*p.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr;
-        Some(Ipv4Addr::from(raw.to_ne_bytes())).filter(|v| valid(*v))
+use windows_sys::Win32::{NetworkManagement::IpHelper::*, Networking::WinSock::*};
+
+#[cfg(windows)]
+unsafe fn addr(p: *const SOCKADDR) -> Option<Ipv4Addr> {
+    if p.is_null() || (*p).sa_family != AF_INET {
+        return None;
     }
-    let mut out = vec![];
+    let raw = (*p.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr;
+    Some(Ipv4Addr::from(raw.to_ne_bytes())).filter(|v| valid(*v))
+}
+
+#[cfg(windows)]
+fn for_each_adapter(mut visit: impl FnMut(&IP_ADAPTER_ADDRESSES_LH, u32, &str)) {
     let mut size = 16384;
     // The linked lists and strings returned by IP Helper live in this aligned buffer.
     for _ in 0..3 {
@@ -69,37 +72,79 @@ pub fn list() -> Vec<Network> {
                     continue;
                 }
                 let id = std::ffi::CStr::from_ptr(a.AdapterName.cast()).to_string_lossy();
-                let mut gw = a.FirstGatewayAddress;
-                while let Some(g) = gw.as_ref() {
-                    gw = g.Next;
-                    let Some(gateway) = addr(g.Address.lpSockaddr) else {
-                        continue;
-                    };
-                    let mut unicast = a.FirstUnicastAddress;
-                    while let Some(u) = unicast.as_ref() {
-                        unicast = u.Next;
-                        if u.DadState != 4 {
-                            continue;
-                        }
-                        if let Some(ip) = addr(u.Address.lpSockaddr) {
-                            out.push(Network {
-                                id: id.to_string(),
-                                // Read the current gateway, not the address of the DHCP server.
-                                auto_eligible: a.Anonymous2.Flags & IP_ADAPTER_DHCP_ENABLED != 0
-                                    && u.PrefixOrigin == IpPrefixOriginDhcp,
-                                index,
-                                ip,
-                                gateway,
-                            })
-                        }
-                    }
-                }
+                visit(a, index, &id);
             }
         }
         break;
     }
+}
+
+#[cfg(windows)]
+pub fn list() -> Vec<Network> {
+    let mut out = vec![];
+    for_each_adapter(|a, index, id| unsafe {
+        let mut gw = a.FirstGatewayAddress;
+        while let Some(g) = gw.as_ref() {
+            gw = g.Next;
+            let Some(gateway) = addr(g.Address.lpSockaddr) else {
+                continue;
+            };
+            let mut unicast = a.FirstUnicastAddress;
+            while let Some(u) = unicast.as_ref() {
+                unicast = u.Next;
+                if u.DadState != 4 {
+                    continue;
+                }
+                if let Some(ip) = addr(u.Address.lpSockaddr) {
+                    out.push(Network {
+                        id: id.to_string(),
+                        // Read the current gateway, not the address of the DHCP server.
+                        auto_eligible: a.Anonymous2.Flags & IP_ADAPTER_DHCP_ENABLED != 0
+                            && u.PrefixOrigin == IpPrefixOriginDhcp,
+                        index,
+                        ip,
+                        gateway,
+                    })
+                }
+            }
+        }
+    });
     out
 }
+
+#[cfg(windows)]
+pub(crate) fn dns_servers(n: &Network) -> Vec<Ipv4Addr> {
+    let mut out = vec![];
+    for_each_adapter(|a, index, id| {
+        if n.index == index && n.id == id {
+            // The addresses share the adapter buffer's lifetime.
+            let mut ptr = a.FirstDnsServerAddress;
+            unsafe {
+                while let Some(server) = ptr.as_ref() {
+                    ptr = server.Next;
+                    out.extend(addr(server.Address.lpSockaddr));
+                }
+            }
+        }
+    });
+    out
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn dns_servers(_: &Network) -> Vec<Ipv4Addr> {
+    std::fs::read_to_string("/etc/resolv.conf")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_ascii_whitespace();
+            if words.next()? != "nameserver" {
+                return None;
+            }
+            words.next()?.parse().ok()
+        })
+        .collect()
+}
+
 #[cfg(unix)]
 pub fn list() -> Vec<Network> {
     let mut out = vec![];

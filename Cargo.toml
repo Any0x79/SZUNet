@@ -6,6 +6,8 @@ default-run = "szu-net"
 
 [dependencies]
 socket2 = {version='0.6',features=['all']}
+getrandom = "0.4"
+simple-dns = "0.13"
 native-tls = '0.2'
 httparse = '1'
 url = '2'

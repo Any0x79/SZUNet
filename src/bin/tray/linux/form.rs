@@ -167,17 +167,8 @@ pub struct Form {
 impl Form {
     pub fn new(d: &Document) -> Self {
         let f = &d.fields;
-        let fields = Fields {
-            mode: f.mode,
-            interval: f.interval.clone(),
-            ua: f.ua.clone(),
-            split: f.split,
-            names: f.names.clone(),
-            adapters: f.adapters.clone(),
-            passwords: Default::default(),
-        };
         Self {
-            fields,
+            fields: f.clone(),
             device: DEVICES.iter().position(|(_, ua)| *ua == f.ua).unwrap_or(4),
             advanced: false,
         }
@@ -204,31 +195,21 @@ impl Form {
                     }
                 }
             });
-            ui.checkbox(&mut f.split, "为两个区域分别设置账号");
-            if d.fields.split && !f.split {
-                ui.colored_label(
-                    palette(ui.visuals().dark_mode).accent,
-                    "保存后两区将共用下方账号与密码。",
+            ui.checkbox(&mut f.shared, "两区共用账号和密码");
+            let labels = if f.shared {
+                &[("共用账号", "共用密码")][..]
+            } else {
+                &[("宿舍区账号", "宿舍区密码"), ("教学区账号", "教学区密码")][..]
+            };
+            for (i, &(user, pass)) in labels.iter().enumerate() {
+                input(ui, user, &mut f.names[i], false, &format!("请输入{user}"));
+                input(
+                    ui,
+                    pass,
+                    &mut f.passwords[i],
+                    true,
+                    d.password_hint(f.shared, i),
                 );
-            }
-            for i in 0..if f.split { 2 } else { 1 } {
-                ui.push_id(i, |ui| {
-                    if f.split {
-                        ui.strong(["宿舍区", "教学区"][i]);
-                    }
-                    input(ui, "账号", &mut f.names[i], false, "校园卡账号");
-                    input(
-                        ui,
-                        "密码",
-                        &mut f.passwords[i],
-                        true,
-                        if d.saved[i] {
-                            "已保存，留空不修改"
-                        } else {
-                            "请输入密码"
-                        },
-                    );
-                });
             }
             ui.separator();
             input(ui, "间隔（秒）", &mut f.interval, false, "5 – 86400");
@@ -283,12 +264,7 @@ impl Form {
                 a.trim().into()
             };
         }
-        for i in 0..if f.split { 2 } else { 1 } {
-            if f.names[i] != doc.fields.names[i] && f.passwords[i].is_empty() && doc.saved[i] {
-                return Err("更换账号时请重新输入密码");
-            }
-        }
-        doc.save(path, f, 0)?;
+        doc.save(path, f)?;
         Document::open(path)
     }
 }
@@ -300,11 +276,13 @@ fn saved_secret_stays_out_of_the_form() {
     let path = dir.join("config.ini");
     let doc = Document::open(&path).unwrap();
     let mut form = Form::new(&doc);
-    form.fields.names[0] = "test".into();
+    assert!(form.fields.shared);
+    form.fields.names[0] = "shared-test".into();
     form.fields.passwords[0].push_str("example-only");
     let doc = form.save(&doc, &path).unwrap();
     let mut form = Form::new(&doc);
     assert!(form.fields.passwords.iter().all(|p| p.is_empty()));
+    assert_eq!(form.fields.names, ["shared-test", "shared-test"]);
     form.fields.interval = "30".into();
     let doc = form.save(&doc, &path).unwrap();
     assert!(config::load(&path, None, None)

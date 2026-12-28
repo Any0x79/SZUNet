@@ -7,12 +7,15 @@ use std::{
 };
 use url::Url;
 use zeroize::Zeroizing;
+#[cfg(any(windows, target_os = "linux"))]
+mod dns;
 const MAX: usize = 256 * 1024;
 const CONNECT: Duration = Duration::from_secs(4);
 pub const DOWN: &str = "Campus portal is temporarily unreachable.";
 pub const NO_NET: &str = "Expected IPv4 interface and gateway are not connected.";
 pub const BAD: &str = "Campus portal returned an unexpected response.";
 pub const TLS: &str = "TLS handshake failed; no insecure fallback.";
+pub const FAKE_IP: &str = "Cannot resolve net.szu.edu.cn on the selected interface (Fake-IP).";
 pub type R<T> = Result<T, &'static str>;
 pub struct Reply {
     pub code: u16,
@@ -20,8 +23,8 @@ pub struct Reply {
     pub location: String,
 }
 
-fn bind(n: &Network) -> std::io::Result<Socket> {
-    let s = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+fn bind(n: &Network, kind: Type) -> std::io::Result<Socket> {
+    let s = Socket::new(Domain::IPV4, kind, None)?;
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawSocket;
@@ -49,11 +52,13 @@ fn bind(n: &Network) -> std::io::Result<Socket> {
 fn connect(n: &Network, url: &Url) -> R<TcpStream> {
     let until = Instant::now() + CONNECT;
     let addrs = url.socket_addrs(|| None).map_err(|_| DOWN)?;
+    #[cfg(any(windows, target_os = "linux"))]
+    let addrs = dns::portal_addresses(n, url, addrs, until)?;
     for addr in addrs.into_iter().filter(SocketAddr::is_ipv4) {
         if !network::list().contains(n) {
             return Err(NO_NET);
         }
-        let s = bind(n).map_err(|_| NO_NET)?;
+        let s = bind(n, Type::STREAM).map_err(|_| NO_NET)?;
         if s.connect_timeout(
             &addr.into(),
             until.checked_duration_since(Instant::now()).ok_or(DOWN)?,

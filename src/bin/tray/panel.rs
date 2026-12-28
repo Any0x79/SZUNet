@@ -176,13 +176,13 @@ const EXIT_APP: i32 = 122;
 const USER: i32 = 201;
 const PASS: i32 = 202;
 const MODE: i32 = 203;
-const DEVICE: i32 = 204;
+const TUSER: i32 = 204;
 const INTERVAL: i32 = 205;
 const STARTUP: i32 = 206;
 const ADVANCED: i32 = 207;
-const SPLIT: i32 = 301;
-const TUSER: i32 = 302;
-const TPASS: i32 = 303;
+const SHARED: i32 = 208;
+const TPASS: i32 = 209;
+const DEVICE: i32 = 308;
 const NET: i32 = 304;
 const TNET: i32 = 305;
 const UA: i32 = 306;
@@ -198,7 +198,6 @@ struct Draft {
     doc: Document,
     adapters: Vec<String>,
     start: Option<bool>,
-    source: usize,
 }
 thread_local! {
     static WINDOW:Cell<HWND>=const{Cell::new(null_mut())};
@@ -330,7 +329,7 @@ unsafe fn layout(h: HWND, dpi: u32) {
                 GetModuleHandleW(null()),
                 null(),
             );
-            if matches!(id, MODE | DEVICE | NET | TNET | STARTUP | SPLIT) {
+            if matches!(id, MODE | DEVICE | NET | TNET | STARTUP | SHARED) {
                 SetWindowSubclass(child, Some(theme::face), 1, 0);
             } else if matches!(id, PASS | TPASS | UA) {
                 SetWindowSubclass(child, Some(theme::hint), 2, 0);
@@ -420,70 +419,50 @@ unsafe fn layout(h: HWND, dpi: u32) {
     button(EXIT_APP, "退出程序", 12, 379, 116, 36);
     button(RESTART, "重新运行", 136, 379, 116, 36);
     button(CHECK, "立即检测", 260, 379, 116, 36);
-    for (i, text) in [
-        "校园卡账号",
-        "密码",
-        "登录模式",
-        "设备类型",
-        "检测间隔（秒）",
+    checkbox(SHARED, "两区共用账号和密码", 61);
+    let shared = checked(SHARED);
+    let (mode_y, interval_y, startup_y) = if shared {
+        (190, 230, 268)
+    } else {
+        (232, 264, 294)
+    };
+    for (i, (name, y)) in [
+        ("共用账号", 90),
+        ("共用密码", 123),
+        ("教学区账号", 156),
+        ("教学区密码", 189),
+        ("登录模式", mode_y),
+        ("检测间隔（秒）", interval_y),
     ]
-    .iter()
+    .into_iter()
     .enumerate()
     {
-        label(
-            211 + i as i32,
-            text,
-            25,
-            if i < 2 {
-                71 + 43 * i as i32
-            } else {
-                171 + 39 * (i as i32 - 2)
-            },
-            107,
-            23,
-            0,
-            0,
-        );
+        label(211 + i as i32, name, 25, y + 2, 107, 23, 0, 0);
     }
-    edit(USER, 69, 0, 253);
-    edit(PASS, 112, ES_PASSWORD, 1024);
-    combo(MODE, 169);
-    combo(DEVICE, 208);
-    edit(INTERVAL, 247, ES_NUMBER, 5);
-    checkbox(STARTUP, "开机自启动", 281);
-    button(ADVANCED, "高级设置", 12, 317, 364, 42);
+    edit(USER, 90, 0, 253);
+    edit(PASS, 123, ES_PASSWORD, 1024);
+    edit(TUSER, 156, 0, 253);
+    edit(TPASS, 189, ES_PASSWORD, 1024);
+    combo(MODE, mode_y);
+    edit(INTERVAL, interval_y, ES_NUMBER, 5);
+    checkbox(STARTUP, "开机自启动", startup_y);
+    button(ADVANCED, "高级设置", 12, 327, 364, 36);
     button(BACK, "‹  返回设置", 17, 55, 110, 30);
-    checkbox(SPLIT, "教学区使用独立账号", 93);
-    for (i, text) in [
-        "教学区账号",
-        "教学区密码",
-        "宿舍区网卡",
-        "教学区网卡",
-        "自定义 UA",
+    for (i, (name, y)) in [
+        ("宿舍区网卡", 106),
+        ("教学区网卡", 146),
+        ("设备类型", 207),
+        ("自定义 UA", 247),
     ]
-    .iter()
+    .into_iter()
     .enumerate()
     {
-        label(
-            311 + i as i32,
-            text,
-            25,
-            if i < 2 {
-                128 + 40 * i as i32
-            } else {
-                220 + 39 * (i as i32 - 2)
-            },
-            107,
-            23,
-            0,
-            0,
-        );
+        label(311 + i as i32, name, 25, y + 2, 107, 23, 0, 0);
     }
-    edit(TUSER, 126, 0, 253);
-    edit(TPASS, 166, ES_PASSWORD, 1024);
-    combo(NET, 218);
-    combo(TNET, 257);
-    edit(UA, 296, 0, 512);
+    combo(NET, 106);
+    combo(TNET, 146);
+    combo(DEVICE, 207);
+    edit(UA, 247, 0, 512);
     label(ERROR, "", 160, 2, 216, 44, 0, 0);
     button(CANCEL, "取消", 138, 385, 96, 36);
     button(SAVE, "保存并应用", 244, 385, 124, 36);
@@ -677,20 +656,6 @@ unsafe fn refresh() {
     show(115, &s.time);
     enable(CHECK, s.profiles.is_some() && !s.busy && !s.checking);
 }
-unsafe fn split_controls() {
-    let split = checked(SPLIT);
-    enable(TUSER, split);
-    enable(TPASS, split);
-    set(
-        211,
-        if split {
-            "宿舍区账号"
-        } else {
-            "校园卡账号"
-        },
-    );
-    set(212, if split { "宿舍区密码" } else { "密码" });
-}
 unsafe fn load_form() -> Result<(), &'static str> {
     let doc = Document::open(path())?;
     let f = &doc.fields;
@@ -711,7 +676,10 @@ unsafe fn load_form() -> Result<(), &'static str> {
     enable(UA, dev == CUSTOM);
     cue(UA, "设备类型选择「自定义 UA」后填写");
     set(INTERVAL, &f.interval);
-    tick(SPLIT, f.split);
+    tick(SHARED, f.shared);
+    for id in [PASS, TPASS] {
+        SetWindowTextW(item(id), w!(""));
+    }
     let mut adapters = vec![String::from("auto")];
     let mut labels = vec![String::from("自动选择（DHCP）")];
     for n in network::list() {
@@ -726,20 +694,8 @@ unsafe fn load_form() -> Result<(), &'static str> {
             adapters.push(a.clone());
         }
     }
-    for (i, (user, pass, net)) in [(USER, PASS, NET), (TUSER, TPASS, TNET)]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, (user, net)) in [(USER, NET), (TUSER, TNET)].into_iter().enumerate() {
         set(user, &f.names[i]);
-        SetWindowTextW(item(pass), w!(""));
-        cue(
-            pass,
-            if doc.saved[i] {
-                "已保存，留空不修改"
-            } else {
-                "请输入密码"
-            },
-        );
         for s in &labels {
             add(net, s)
         }
@@ -754,20 +710,58 @@ unsafe fn load_form() -> Result<(), &'static str> {
     let start = startup(false).ok();
     tick(STARTUP, start.unwrap_or(false));
     enable(STARTUP, start.is_some());
-    split_controls();
     DRAFT.replace(Some(Draft {
         doc,
         adapters,
         start,
-        source: 0,
     }));
     Ok(())
+}
+unsafe fn credential_controls() {
+    let shared = checked(SHARED);
+    let h = WINDOW.get();
+    layout(h, GetDpiForWindow(h));
+    set(
+        211,
+        if shared {
+            "共用账号"
+        } else {
+            "宿舍区账号"
+        },
+    );
+    set(
+        212,
+        if shared {
+            "共用密码"
+        } else {
+            "宿舍区密码"
+        },
+    );
+    for id in [TUSER, TPASS, 213, 214] {
+        ShowWindow(
+            item(id),
+            if !shared && PAGE.get() == FORM {
+                SW_SHOWNA
+            } else {
+                SW_HIDE
+            },
+        );
+    }
+    DRAFT.with_borrow(|state| {
+        if let Some(draft) = state {
+            cue(PASS, draft.doc.password_hint(shared, 0));
+            cue(TPASS, draft.doc.password_hint(false, 1));
+        }
+    });
+    InvalidateRect(h, null(), 1);
 }
 unsafe fn reload_form() {
     LOADING.set(true);
     DRAFT.replace(None);
     let result = load_form();
-    for id in [SAVE, USER, PASS, MODE, DEVICE, INTERVAL, ADVANCED] {
+    for id in [
+        SAVE, SHARED, USER, TUSER, PASS, TPASS, MODE, DEVICE, INTERVAL, ADVANCED,
+    ] {
         enable(id, result.is_ok())
     }
     if result.is_err() {
@@ -776,6 +770,7 @@ unsafe fn reload_form() {
         }
         enable(STARTUP, false);
     }
+    credential_controls();
     set(ERROR, result.err().unwrap_or(""));
     DIRTY.set(false);
     LOADING.set(false);
@@ -796,24 +791,19 @@ unsafe fn form_save() -> Result<bool, &'static str> {
     let autostart = checked(STARTUP);
     let (changed, toggle) = DRAFT.with_borrow(|state| -> Result<_, &'static str> {
         let d = state.as_ref().ok_or("无法读取配置")?;
-        let mut f = Fields {
+        let f = Fields {
             mode: choice(MODE),
             interval: value(INTERVAL),
             ua,
-            split: checked(SPLIT),
             names: [value(USER), value(TUSER)],
             adapters: [NET, TNET].map(|id| d.adapters.get(choice(id)).cloned().unwrap_or_default()),
+            shared: checked(SHARED),
             passwords: [read(PASS), read(TPASS)],
         };
         if f.adapters.iter().any(String::is_empty) {
             return Err("请选择网络接口");
         }
-        if !f.split && d.source == 1 {
-            // The shared row shows the selected teaching account after a merge.
-            f.names.swap(0, 1);
-            f.passwords.swap(0, 1);
-        }
-        let changed = d.doc.save(path(), &f, d.source)?;
+        let changed = d.doc.save(path(), &f)?;
         Ok((changed, d.start.is_some_and(|v| v != autostart)))
     })?;
     if toggle && startup(false).map_err(|_| "无法读取开机自启动设置")? != autostart {
@@ -830,9 +820,7 @@ unsafe fn form_save() -> Result<bool, &'static str> {
 unsafe fn save() -> bool {
     match form_save() {
         Err(e) => {
-            if e.contains("教学区") && checked(SPLIT) {
-                switch(EXTRA);
-            } else if e.contains("密码") || e.contains("账号") || e.contains("间隔") {
+            if e.contains("密码") || e.contains("账号") || e.contains("间隔") {
                 switch(FORM);
             }
             set(ERROR, e);
@@ -849,55 +837,6 @@ unsafe fn save() -> bool {
         }
     }
 }
-unsafe fn swap_account() {
-    let a = value(USER);
-    let b = value(TUSER);
-    set(USER, &b);
-    set(TUSER, &a);
-    let a = read(PASS);
-    let b = read(TPASS);
-    for (id, v) in [(PASS, b), (TPASS, a)] {
-        let wide = Zeroizing::new(wide(&v));
-        SetWindowTextW(item(id), wide.as_ptr());
-    }
-}
-unsafe fn split_click() {
-    let separate = checked(SPLIT);
-    let (was_split, source, saved) = DRAFT.with_borrow(|state| {
-        state
-            .as_ref()
-            .map(|d| (d.doc.fields.split, d.source, d.doc.saved))
-            .unwrap_or_default()
-    });
-    let mut next = 0;
-    if !separate && (was_split || value(USER) != value(TUSER) || *read(PASS) != *read(TPASS)) {
-        let answer=MessageBoxW(WINDOW.get(),w!("保存后将用同一套账号和密码覆盖两区设置。\n\n是：使用宿舍区账号\n否：使用教学区账号\n取消：保留分区设置"),w!("选择共用账号"),MB_YESNOCANCEL|MB_DEFBUTTON3|MB_ICONQUESTION);
-        if answer != IDYES && answer != IDNO {
-            tick(SPLIT, true);
-            return;
-        }
-        next = usize::from(answer == IDNO);
-    } else if !was_split && value(TUSER).is_empty() {
-        set(TUSER, &value(USER));
-    }
-    if source != next {
-        swap_account()
-    }
-    DRAFT.with_borrow_mut(|state| {
-        if let Some(d) = state {
-            d.source = next
-        }
-    });
-    cue(
-        PASS,
-        if saved[next] {
-            "已保存，留空不修改"
-        } else {
-            "请输入密码"
-        },
-    );
-    split_controls();
-}
 unsafe fn switch(page: usize) {
     motion::stop_slide();
     motion::feedback(false);
@@ -912,6 +851,7 @@ unsafe fn switch(page: usize) {
         let show = match id {
             STATUS_TAB | SETTINGS => true,
             100..=199 => page == BASE,
+            TUSER | TPASS | 213 | 214 => page == FORM && !checked(SHARED),
             200..=299 => page == FORM,
             300..=399 => page == EXTRA,
             400..=499 => page != BASE,
@@ -942,19 +882,18 @@ unsafe fn command(id: i32, code: u32) {
     }
     if matches!(id, USER | PASS | TUSER | TPASS | INTERVAL | UA) && code == EN_CHANGE
         || matches!(id, NET | TNET | MODE | DEVICE) && code == CBN_SELCHANGE
-        || matches!(id, SPLIT | STARTUP) && code == BN_CLICKED
+        || matches!(id, STARTUP | SHARED) && code == BN_CLICKED
     {
         motion::feedback(false);
         DIRTY.set(true);
         set(ERROR, "");
-        if id == SPLIT {
-            split_click();
+        if id == SHARED {
+            credential_controls();
         }
         if id == DEVICE {
             let custom = choice(DEVICE) == CUSTOM;
             enable(UA, custom);
             if custom {
-                switch(EXTRA);
                 SetFocus(item(UA));
             }
         }
@@ -1185,10 +1124,32 @@ pub(super) unsafe fn verify_panel() {
     assert_eq!(PAGE.get(), FORM);
     assert_eq!(choice(MODE), 0);
     motion::verify();
+    assert!(checked(SHARED));
+    for id in [TUSER, TPASS] {
+        assert_eq!(GetWindowLongW(item(id), GWL_STYLE) as u32 & WS_VISIBLE, 0);
+    }
+    tick(SHARED, false);
+    command(SHARED, BN_CLICKED);
+    for id in [USER, TUSER, PASS, TPASS] {
+        assert_ne!(GetWindowLongW(item(id), GWL_STYLE) as u32 & WS_VISIBLE, 0);
+        assert_ne!(IsWindowEnabled(item(id)), 0);
+    }
+    assert_ne!(GetWindowLongW(item(PASS), GWL_STYLE) & ES_PASSWORD, 0);
+    assert_ne!(GetWindowLongW(item(TPASS), GWL_STYLE) & ES_PASSWORD, 0);
     set(USER, "test-draft");
+    set(TUSER, "test-teaching");
+    tick(SHARED, true);
+    command(SHARED, BN_CLICKED);
+    assert_eq!(
+        GetWindowLongW(item(TUSER), GWL_STYLE) as u32 & WS_VISIBLE,
+        0
+    );
+    tick(SHARED, false);
+    command(SHARED, BN_CLICKED);
     switch(BASE);
     switch(FORM);
     assert_eq!(value(USER), "test-draft");
+    assert_eq!(value(TUSER), "test-teaching");
     for dark in [false, true, false] {
         theme::apply(h, dark);
         assert_eq!(colors().base, if dark { 0x202020 } else { 0xf8f5f3 });

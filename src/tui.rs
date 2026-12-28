@@ -6,10 +6,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use szu_net::{
-    config::{
-        self,
-        editor::{Document, Fields},
-    },
+    config::{self, editor::Document},
     linux, network, run, Mode,
 };
 use zeroize::Zeroizing;
@@ -37,7 +34,7 @@ impl Drop for Echo {
         }
     }
 }
-fn password() -> R<Zeroizing<String>> {
+fn password(zone: &str, hint: &str) -> R<Zeroizing<String>> {
     let _restore = if io::stdin().is_terminal() {
         // SAFETY: tcgetattr initializes the buffer on success.
         unsafe {
@@ -56,7 +53,7 @@ fn password() -> R<Zeroizing<String>> {
     } else {
         None
     };
-    let s = Zeroizing::new(ask("密码（留空保留，Ctrl+C 后回车取消）")?);
+    let s = Zeroizing::new(ask(&format!("{zone}密码（{hint}，Ctrl+C 后回车取消）"))?);
     println!();
     if s.chars().any(char::is_control) {
         return Err("已取消");
@@ -73,15 +70,8 @@ fn edit(path: &Path, doc: &Document) -> R<()> {
         "" => old.mode,
         _ => return Err("模式无效"),
     };
-    let mut f = Fields {
-        mode,
-        interval: old.interval.clone(),
-        ua: old.ua.clone(),
-        split: old.split,
-        names: old.names.clone(),
-        adapters: old.adapters.clone(),
-        passwords: Default::default(),
-    };
+    let mut f = old.clone();
+    f.mode = mode;
     let seconds = ask(&format!(
         "检测间隔（秒，当前 {}）",
         old.interval.escape_debug()
@@ -89,38 +79,32 @@ fn edit(path: &Path, doc: &Document) -> R<()> {
     if !seconds.is_empty() {
         f.interval = seconds;
     }
-    f.split = match ask("账号：1 两区共用  2 分开设置（回车保留）")?.as_str() {
-        "1" => false,
-        "2" => true,
-        "" => old.split,
-        _ => return Err("选择无效"),
+    let current = if f.shared { "是" } else { "否" };
+    f.shared = match ask(&format!(
+        "两区共用账号和密码？y/n（当前{current}，回车保留）"
+    ))?
+    .as_str()
+    {
+        "" => f.shared,
+        "y" | "Y" => true,
+        "n" | "N" => false,
+        _ => return Err("请输入 y 或 n"),
     };
-    let source = if !f.split && old.split && mode == 2 {
-        1
+    let zones = if f.shared {
+        &["共用"][..]
     } else {
-        0
+        &["宿舍区", "教学区"][..]
     };
-    for i in 0..2 {
-        if (!f.split && i != source) || (f.split && mode != 0 && mode != i + 1) {
-            continue;
-        }
-        let zone = if !f.split {
-            "共用"
-        } else {
-            ["宿舍", "教学"][i]
-        };
+    for (i, zone) in zones.iter().enumerate() {
         let user = ask(&format!("{zone}账号（当前 {:?}）", f.names[i]))?;
         if !user.is_empty() {
             f.names[i] = user;
         }
-        f.passwords[i] = password()?;
-        if f.passwords[i].is_empty() && f.names[i] != old.names[i] {
-            return Err("更换账号时请重新输入密码");
-        }
+        f.passwords[i] = password(zone, doc.password_hint(f.shared, i))?;
     }
-    println!("密码明文保存在 INI。共用账号会覆盖两区设置中的账号和密码。");
+    println!("密码明文保存在 INI。");
     if ask("输入 y 保存，其余取消")? == "y" {
-        doc.save(path, &f, source)?;
+        doc.save(path, &f)?;
         println!("配置已保存");
     }
     Ok(())

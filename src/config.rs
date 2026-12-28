@@ -189,12 +189,13 @@ fn entries(text: &str) -> R<HashMap<(&str, &str), &str>> {
         // Legacy gateway_ipv4 and allow_insecure_http keys are accepted but ignored.
         if !matches!(
             (group, k),
-            ("general", "profile" | "user_agent" | "interval_seconds")
-                | (
-                    "dorm" | "teaching",
-                    "username" | "password" | "interface" | "gateway_ipv4"
-                )
-                | ("dorm", "portal_url" | "allow_insecure_http")
+            (
+                "general",
+                "profile" | "user_agent" | "interval_seconds" | "shared_credentials"
+            ) | (
+                "dorm" | "teaching",
+                "username" | "password" | "interface" | "gateway_ipv4"
+            ) | ("dorm", "portal_url" | "allow_insecure_http")
                 | ("teaching", "ac_id")
                 | ("probe", "url" | "expected_status" | "expected_body")
         ) || map.insert((group, k), v.trim()).is_some()
@@ -223,8 +224,12 @@ fn default_ua() -> String {
             }
         }
     }
-    format!("SZU-Net/{} ({}; {})", env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS, std::env::consts::ARCH)
+    format!(
+        "SZU-Net/{} ({}; {})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
 }
 
 fn parse(text: &str, profile: Option<&str>, interval: Option<u64>) -> R<Vec<Config>> {

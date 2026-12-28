@@ -1,3 +1,4 @@
+mod ac_id;
 mod auth;
 pub mod config;
 mod http;
@@ -18,6 +19,7 @@ use std::{
 };
 use url::Url;
 const ONLINE: &str = "Network is online.";
+const ONLINE_BY_IP: &str = "Network is online (verified by local IP; portal username differs).";
 const RECOVERED: &str = "Authentication succeeded and Internet access recovered.";
 const ACCEPTED: &str = "Campus portal accepted the authentication request.";
 const OFFLINE: &str = "Network is offline or requires authentication.";
@@ -58,9 +60,32 @@ fn pause(stop: &AtomicBool, seconds: u64, events: Option<&MonitorEvents>) -> R<(
     }
     Ok(())
 }
+const TEACHING_HOST: &str = "net.szu.edu.cn";
 fn teaching(path: &str) -> Url {
-    Url::parse(&format!("https://net.szu.edu.cn/cgi-bin/{path}")).unwrap()
+    Url::parse(&format!("https://{TEACHING_HOST}/cgi-bin/{path}")).unwrap()
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    Online,
+    Dorm,
+    Teaching,
+    Offline,
+}
+
+fn redirect_hint(location: &str, dorm: &Url) -> Probe {
+    // An HTTP redirect can rule out a dorm login, but never supply the
+    // teaching endpoint or controller. Discover both over verified HTTPS.
+    if Url::parse(location)
+        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.domain() == Some(TEACHING_HOST))
+    {
+        Probe::Teaching
+    } else if same_portal(location, dorm) {
+        Probe::Dorm
+    } else {
+        Probe::Offline
+    }
+}
+
 fn same_portal(url: &str, portal: &Url) -> bool {
     Url::parse(url).is_ok_and(|u| {
         u.origin() == portal.origin()
@@ -71,6 +96,26 @@ fn success(v: &Value) -> bool {
     ["error", "res"]
         .iter()
         .any(|k| field(v, k).eq_ignore_ascii_case("ok"))
+}
+fn teaching_status(v: &Value, user: &str, ip: std::net::Ipv4Addr) -> R<Option<&'static str>> {
+    if ["error", "res"]
+        .iter()
+        .any(|k| field(v, k).eq_ignore_ascii_case("not_online_error"))
+    {
+        return Ok(None);
+    }
+    if !success(v) {
+        return Err(BAD);
+    }
+    let online = field(v, "user_name");
+    if online.is_empty() || online == user {
+        Ok(Some(ONLINE))
+    } else if field(v, "online_ip").parse() == Ok(ip) {
+        // The portal may return a canonical ID instead of the supplied login name.
+        Ok(Some(ONLINE_BY_IP))
+    } else {
+        Err(BAD)
+    }
 }
 impl Session<'_> {
     fn request(&self, url: Url, args: &[(&str, &str)]) -> R<Reply> {
@@ -90,41 +135,33 @@ impl Session<'_> {
         }
         Ok(obj)
     }
-    fn status(&self) -> R<bool> {
+    fn status(&self) -> R<Option<&'static str>> {
         let v = self.json(teaching("rad_user_info"), &[("callback", "_")])?;
-        if ["error", "res"]
-            .iter()
-            .any(|k| field(&v, k).eq_ignore_ascii_case("not_online_error"))
-        {
-            return Ok(false);
-        }
-        let user = field(&v, "user_name");
-        if success(&v) && (user.is_empty() || user == self.c.user) {
-            Ok(true)
-        } else {
-            Err(BAD)
-        }
+        teaching_status(&v, &self.c.user, self.n.ip)
     }
-    fn probe(&self) -> R<(bool, bool)> {
+    fn probe(&self) -> R<Probe> {
         let result = self.probe_http();
         let message = match result {
-            Ok((true, _)) => ONLINE,
+            Ok(Probe::Online) => ONLINE,
             Ok(_) => OFFLINE,
             Err(e) => e,
         };
         (self.notify)(Activity::Probe(self.n, message));
         result
     }
-    fn probe_http(&self) -> R<(bool, bool)> {
+    fn probe_http(&self) -> R<Probe> {
         let c = self.c;
         let r = match self.request(c.probe.clone(), &[]) {
-            Err(DOWN) => return Ok((false, false)),
+            Err(DOWN) => return Ok(Probe::Offline),
             r => r?,
         };
-        Ok((
-            r.code == c.status && r.body.trim() == c.body,
-            (300..400).contains(&r.code) && same_portal(&r.location, &c.portal),
-        ))
+        Ok(if r.code == c.status && r.body.trim() == c.body {
+            Probe::Online
+        } else if (300..400).contains(&r.code) {
+            redirect_hint(&r.location, &c.portal)
+        } else {
+            Probe::Offline
+        })
     }
     fn login(&self) -> R<&'static str> {
         let c = self.c;
@@ -145,6 +182,7 @@ impl Session<'_> {
                 return Ok(ACCEPTED);
             }
         } else {
+            let ac = ac_id::discover(&c.ac, |url| self.request(url, &[]))?;
             let data = self.json(
                 teaching("get_challenge"),
                 &[("callback", "_"), ("username", &c.user), ("ip", "")],
@@ -163,7 +201,7 @@ impl Session<'_> {
             {
                 return Err(BAD);
             }
-            let (pwd, info, sum) = srun(&c.user, &c.pass, token, ip, &c.ac);
+            let (pwd, info, sum) = srun(&c.user, &c.pass, token, ip, &ac);
             let os = if cfg!(windows) { "Windows" } else { "Linux" };
             let v = self.json(
                 teaching("srun_portal"),
@@ -177,7 +215,7 @@ impl Session<'_> {
                     ("double_stack", "0"),
                     ("info", &info),
                     ("chksum", &sum),
-                    ("ac_id", &c.ac),
+                    ("ac_id", &ac),
                     ("ip", ip),
                     ("n", "200"),
                     ("type", "1"),
@@ -195,43 +233,37 @@ impl Session<'_> {
     fn cycle(&self, check: bool, paused: bool) -> R<&'static str> {
         self.checked_cycle(check, paused, None)
     }
-    fn checked_cycle(
-        &self,
-        check: bool,
-        paused: bool,
-        initial: Option<(bool, bool)>,
-    ) -> R<&'static str> {
+    fn checked_cycle(&self, check: bool, paused: bool, initial: Option<Probe>) -> R<&'static str> {
         let c = self.c;
         if c.kind == "teaching" {
-            if self.status()? {
-                return if self.probe()?.0 {
-                    Ok(ONLINE)
+            if let Some(status) = self.status()? {
+                return if self.probe()? == Probe::Online {
+                    Ok(status)
                 } else {
                     Err("Cannot verify Internet access. No login submitted.")
                 };
             }
         } else {
-            let (online, captive) = match initial {
+            let probe = match initial {
                 Some(v) => v,
                 None => self.probe()?,
             };
-            if online {
+            if probe == Probe::Online {
                 return Ok(ONLINE);
             }
-            if check {
+            if check || probe == Probe::Teaching {
                 return Err(OFFLINE);
             }
             if paused {
                 return Err(REJECT);
             }
-            if !captive {
+            if probe == Probe::Offline {
                 pause(self.stop, 2, self.events)?;
-                let (online, captive) = self.probe()?;
-                if online {
-                    return Ok(ONLINE);
-                }
-                if !captive {
-                    reachable(self.n, &c.portal)?
+                match self.probe()? {
+                    Probe::Online => return Ok(ONLINE),
+                    Probe::Teaching => return Err(OFFLINE),
+                    Probe::Dorm => {}
+                    Probe::Offline => reachable(self.n, &c.portal)?,
                 }
             }
         }
@@ -245,11 +277,17 @@ impl Session<'_> {
         self.login()?;
         for secs in [2, 4, 8] {
             pause(self.stop, secs, self.events)?;
-            if c.kind == "teaching" && !self.status()? {
-                continue;
-            }
-            if self.probe()?.0 {
-                return Ok(RECOVERED);
+            let result = if c.kind == "teaching" {
+                match self.status()? {
+                    None => continue,
+                    Some(ONLINE_BY_IP) => ONLINE_BY_IP,
+                    Some(_) => RECOVERED,
+                }
+            } else {
+                RECOVERED
+            };
+            if self.probe()? == Probe::Online {
+                return Ok(result);
             }
         }
         Err("Login accepted but Internet access has not recovered.")
@@ -258,7 +296,7 @@ impl Session<'_> {
 fn delay(msg: &str, normal: u64, backoff: &mut u64) -> u64 {
     if matches!(
         msg,
-        ONLINE | RECOVERED | ACCEPTED | REJECT | MISSING | NO_NET
+        ONLINE | ONLINE_BY_IP | RECOVERED | ACCEPTED | REJECT | MISSING | NO_NET
     ) {
         *backoff = 15;
         return if msg == NO_NET {
@@ -296,7 +334,7 @@ pub fn check_access(profiles: &[Config]) -> R<(Network, &'static str)> {
     })
     .probe_http()
     {
-        Ok((true, _)) => ONLINE,
+        Ok(Probe::Online) => ONLINE,
         Ok(_) => OFFLINE,
         Err(e) => e,
     };
@@ -359,7 +397,7 @@ fn run_inner(
                 if r == Err(REJECT) {
                     paused[i] = true;
                 }
-                if result == Err(NO_NET) || r == Err(REJECT) {
+                if result == Err(NO_NET) || matches!(r, Err(REJECT | FAKE_IP)) {
                     result = r;
                 }
             }
@@ -411,9 +449,9 @@ fn run_inner(
                             }
                             .probe()
                         });
-                    verified = matches!(probe, Ok((true, _)));
+                    verified = matches!(probe, Ok(Probe::Online));
                     match probe {
-                        Ok((true, _)) => emit(ONLINE),
+                        Ok(Probe::Online) => emit(ONLINE),
                         Err(e) => emit(e),
                         Ok(v) if job.is_none() => {
                             emit(OFFLINE);
@@ -486,6 +524,21 @@ fn run_inner(
     0
 }
 #[test]
+fn portal_name_may_differ_on_the_same_interface() {
+    let ip = "10.0.0.2".parse().unwrap();
+    let v = serde_json::json!({"error":"ok","user_name":"other","online_ip":"10.0.0.2"});
+    assert_eq!(teaching_status(&v, "other", ip), Ok(Some(ONLINE)));
+    assert_eq!(teaching_status(&v, "saved", ip), Ok(Some(ONLINE_BY_IP)));
+    assert!(connected(ONLINE_BY_IP));
+    assert_eq!(TrayState::from_result(ONLINE_BY_IP), TrayState::Online);
+    assert_eq!(
+        teaching_status(&v, "saved", "10.0.0.3".parse().unwrap()),
+        Err(BAD)
+    );
+    let offline = serde_json::json!({"error":"not_online_error"});
+    assert_eq!(teaching_status(&offline, "saved", ip), Ok(None));
+}
+#[test]
 fn retries() {
     let mut d = 15;
     for expected in [15, 30, 60, 120, 240, 480, 900, 900] {
@@ -498,7 +551,18 @@ fn retries() {
 #[test]
 fn redirects() {
     let u = Url::parse("http://10.1.1.1:801/eportal/login").unwrap();
-    assert!(same_portal("http://10.1.1.1:801/eportal/abc", &u));
+    assert_eq!(
+        redirect_hint("http://10.1.1.1:801/eportal/abc", &u),
+        Probe::Dorm
+    );
+    assert_eq!(
+        redirect_hint("http://net.szu.edu.cn/?ac_id=99", &u),
+        Probe::Teaching
+    );
+    assert_eq!(
+        redirect_hint("https://net.szu.edu.cn.example.org/", &u),
+        Probe::Offline
+    );
     assert!(!same_portal("http://10.1.1.1/eportal/login", &u));
 }
 
@@ -514,7 +578,7 @@ pub enum TrayState {
 impl TrayState {
     pub fn from_result(msg: &str) -> Self {
         match msg {
-            ONLINE | RECOVERED => Self::Online,
+            ONLINE | ONLINE_BY_IP | RECOVERED => Self::Online,
             NO_NET | STOP | MISSING => Self::Offline,
             OFFLINE | ACCEPTED => Self::Retry,
             _ => Self::Failed,
@@ -541,12 +605,13 @@ pub fn no_network(msg: &str) -> bool {
     msg == NO_NET
 }
 pub fn connected(msg: &str) -> bool {
-    matches!(msg, ONLINE | RECOVERED)
+    matches!(msg, ONLINE | ONLINE_BY_IP | RECOVERED)
 }
 /// Tray strings are separate from the CLI output.
 pub fn status_zh(message: &str) -> &'static str {
     match message {
         ONLINE => "校园网已连接。",
+        ONLINE_BY_IP => "校园网已连接，认证 IP 与本机匹配。",
         RECOVERED => "登录成功，校园网已连接。",
         ACCEPTED => "认证服务器已接受登录请求，尚未检测外网。",
         OFFLINE => "网络未连接或需要登录。",
@@ -557,6 +622,7 @@ pub fn status_zh(message: &str) -> &'static str {
         http::NO_NET => "未找到可用的网卡或网关。",
         http::BAD => "认证服务器返回了无法识别的数据。",
         http::TLS => "安全连接失败，已停止本次请求。",
+        http::FAKE_IP => "校园网 DNS 连接失败，请为 net.szu.edu.cn 设置 Fake-IP 例外。",
         "Cannot verify Internet access. No login submitted." => {
             "无法确认外网连接，未提交登录请求。"
         }

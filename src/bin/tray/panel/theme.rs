@@ -171,11 +171,16 @@ pub(super) unsafe fn surface(h: HWND) {
     } else {
         FillRect(dc, &rect(0, 369, W, 1), background(dc, c.stroke));
         if PAGE.get() == FORM {
-            card(12, 57, 364, 96);
-            card(12, 159, 364, 150);
+            if checked(SHARED) {
+                card(12, 57, 364, 101);
+                card(12, 178, 364, 124);
+            } else {
+                card(12, 57, 364, 162);
+                card(12, 225, 364, 97);
+            }
         } else {
-            card(12, 88, 364, 119);
-            card(12, 211, 364, 124);
+            card(12, 94, 364, 92);
+            card(12, 195, 364, 92);
         }
         for id in [USER, PASS, INTERVAL, TUSER, TPASS, UA] {
             let ctrl = item(id);
@@ -256,7 +261,7 @@ unsafe fn draw_face(h: HWND, dc: HDC) {
     let id = GetDlgCtrlID(h);
     let p = |n| px(n, GetDpiForWindow(h));
     let active = GetFocus() == h;
-    let check = matches!(id, STARTUP | SPLIT);
+    let check = matches!(id, STARTUP | SHARED);
     let mid = r.bottom / 2;
     let saved = SaveDC(dc);
 

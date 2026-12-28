@@ -81,11 +81,7 @@ fn draw(doc: &Document, index: usize, last: &str, dimensions: (u16, u16)) {
     let f = &doc.fields;
     let wide = dimensions.0 >= 60 && dimensions.1 >= 18;
     header("校园网控制台");
-    let ready = match f.mode {
-        0 => doc.saved.iter().all(|v| *v),
-        i => doc.saved[i - 1],
-    };
-    let state = if ready {
+    let state = if doc.has_password(f.mode) {
         "\x1b[32m● 已存密码"
     } else {
         "\x1b[33m○ 待配置"
@@ -97,8 +93,12 @@ fn draw(doc: &Document, index: usize, last: &str, dimensions: (u16, u16)) {
     );
     if wide {
         println!(
-            "  \x1b[90m账号  {}   ·   网卡  {} / {}\x1b[0m",
-            if f.split { "分区" } else { "共用" },
+            "  \x1b[90m{}   ·   网卡  {} / {}\x1b[0m",
+            if f.shared {
+                "两区共用账号和密码"
+            } else {
+                "分区账号和密码"
+            },
             f.adapters[0].escape_debug(),
             f.adapters[1].escape_debug()
         );
