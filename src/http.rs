@@ -73,9 +73,6 @@ fn connect(n: &Network, url: &Url) -> R<TcpStream> {
     }
     Err(DOWN)
 }
-pub fn reachable(n: &Network, url: &Url) -> R<()> {
-    connect(n, url).map(drop)
-}
 pub fn get(n: &Network, ua: &str, mut url: Url, params: &[(&str, &str)]) -> R<Reply> {
     let until = Instant::now() + Duration::from_secs(10);
     let tcp = connect(n, &url)?;
@@ -85,7 +82,14 @@ pub fn get(n: &Network, ua: &str, mut url: Url, params: &[(&str, &str)]) -> R<Re
     }
     let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
     let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
-    let req=Zeroizing::new(format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: {ua}\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
+    let referer = match (url.host_str(), url.path()) {
+        (Some("172.30.255.42"), "/drcom/chkstatus") => "Referer: http://172.30.255.42/\r\n",
+        (Some("172.30.255.42"), "/eportal/portal/login") => {
+            "Referer: http://172.30.255.42:801/eportal/portal/login\r\n"
+        }
+        _ => "",
+    };
+    let req=Zeroizing::new(format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: {ua}\r\n{referer}Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
     if url.scheme() == "https" {
         let tls = native_tls::TlsConnector::builder()
             .min_protocol_version(Some(native_tls::Protocol::Tlsv12))

@@ -14,6 +14,7 @@ pub struct Config {
     pub body: String,
     pub ua: String,
     pub interval: u64,
+    pub(crate) debug_log: Option<std::path::PathBuf>,
 }
 #[cfg(windows)]
 fn protect(input: &[u8], encrypt: bool) -> R<Vec<u8>> {
@@ -148,7 +149,18 @@ fn url(s: &str) -> R<Url> {
 }
 pub fn load(path: &Path, profile: Option<&str>, interval: Option<u64>) -> R<Vec<Config>> {
     let text = read_text(path)?;
-    let configs = parse(&text, profile, interval)?;
+    let mut configs = parse(&text, profile, interval)?;
+    for c in &mut configs {
+        if let Some(log) = &mut c.debug_log {
+            *log = path.with_file_name("SZU-Net.log");
+            if path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("SZU-Net.log"))
+            {
+                return Err("配置文件与日志同名");
+            }
+        }
+    }
     #[cfg(windows)]
     migrate(path, &text)?;
     Ok(configs)
@@ -191,7 +203,7 @@ fn entries(text: &str) -> R<HashMap<(&str, &str), &str>> {
             (group, k),
             (
                 "general",
-                "profile" | "user_agent" | "interval_seconds" | "shared_credentials"
+                "profile" | "user_agent" | "interval_seconds" | "shared_credentials" | "debug_log"
             ) | (
                 "dorm" | "teaching",
                 "username" | "password" | "interface" | "gateway_ipv4"
@@ -303,6 +315,11 @@ fn parse(text: &str, profile: Option<&str>, interval: Option<u64>) -> R<Vec<Conf
             portal: portal.clone(),
             ua: ua.clone(),
             interval: seconds,
+            debug_log: match get("general", "debug_log").unwrap_or("false") {
+                "true" => Some(Default::default()),
+                "false" => None,
+                _ => return Err("debug_log 应为 true 或 false"),
+            },
             probe: url(
                 get("probe", "url").unwrap_or("http://www.msftconnecttest.com/connecttest.txt")
             )?,

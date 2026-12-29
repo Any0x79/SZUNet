@@ -1,6 +1,6 @@
 [package]
 name = "szu-net"
-version = "0.9.7"
+version = "0.9.5"
 edition = "2021"
 default-run = "szu-net"
 
