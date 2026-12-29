@@ -811,6 +811,8 @@ fn shortcut_row(ui: &mut Ui, shortcut: &mut Shortcut, label: &str, on: &str) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let status = if shortcut.enabled {
                 on
+            } else if shortcut.is_startup() {
+                "开启后复制到 ~/.local/bin/"
             } else {
                 "已关闭 · 仅当前用户"
             };

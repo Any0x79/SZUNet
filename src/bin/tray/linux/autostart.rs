@@ -2,7 +2,7 @@
 use std::{
     env, fs,
     io::{ErrorKind, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -58,7 +58,39 @@ fn legacy_menu(data: &str, home: &Path) -> bool {
     data == format!("[Desktop Entry]\nType=Application\nName=SZU Net\nName[zh_CN]=深圳大学校园网\nExec=\"{home}/.local/bin/szu-net-tray\"\nIcon=network-workgroup\nTerminal=false\nCategories=Network;\n")
 }
 
+// Stage beside the destination so a running tray can be updated by rename.
+fn install_tray(source: &Path, target: &Path) -> std::io::Result<()> {
+    let bin = target.parent().unwrap();
+    fs::create_dir_all(bin)?;
+    match fs::symlink_metadata(target) {
+        Ok(m) if !m.is_file() => return Err(ErrorKind::AlreadyExists.into()),
+        Ok(_) if source == target => return Ok(()),
+        Ok(_) => (),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let temp = bin.join(format!(".szu-net-tray-{}", std::process::id()));
+    let mut input = fs::File::open(source)?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let result = (|| {
+        std::io::copy(&mut input, &mut output)?;
+        output.set_permissions(fs::Permissions::from_mode(0o755))?;
+        output.sync_all()?;
+        drop(output);
+        fs::rename(&temp, target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
 pub struct Shortcut {
+    install_path: Option<PathBuf>,
     path: PathBuf,
     kind: Kind,
     pub enabled: bool,
@@ -67,8 +99,28 @@ pub struct Shortcut {
 
 impl Shortcut {
     pub fn startup(config: &Path) -> Self {
+        Self::startup_in(config, env::var_os("HOME").map(PathBuf::from))
+    }
+    fn startup_in(config: &Path, home: Option<PathBuf>) -> Self {
         let root = config.parent().unwrap().parent().unwrap();
-        Self::new(root.join("autostart/szu-net.desktop"), Kind::Startup)
+        let target = home
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join(".local/bin/szu-net-tray"));
+        Self::new(
+            root.join("autostart/szu-net.desktop"),
+            Kind::Startup,
+            target,
+        )
+    }
+    pub fn is_startup(&self) -> bool {
+        self.kind == Kind::Startup
+    }
+    fn target(&self) -> Result<PathBuf> {
+        if self.is_startup() {
+            self.install_path.clone().ok_or("无法读取用户目录")
+        } else {
+            env::current_exe().map_err(|_| "无法读取程序路径")
+        }
     }
     pub fn menu() -> Option<Self> {
         let data = data_home(
@@ -78,12 +130,14 @@ impl Shortcut {
         Some(Self::new(
             data.join("applications/szu-net.desktop"),
             Kind::Menu,
+            None,
         ))
     }
-    fn new(path: PathBuf, kind: Kind) -> Self {
+    fn new(path: PathBuf, kind: Kind, install_path: Option<PathBuf>) -> Self {
         let mut this = Self {
             path,
             kind,
+            install_path,
             enabled: false,
             notice: "",
         };
@@ -116,9 +170,7 @@ impl Shortcut {
             Ok(None) => "",
             Ok(Some(data)) => {
                 self.enabled = true;
-                let expected = env::current_exe()
-                    .ok()
-                    .and_then(|p| entry(self.kind, &p).ok());
+                let expected = self.target().ok().and_then(|p| entry(self.kind, &p).ok());
                 // Older installer entries order metadata differently; only Exec determines the target.
                 if expected.is_some_and(|entry| {
                     entry.lines().find(|line| line.starts_with("Exec="))
@@ -162,9 +214,17 @@ impl Shortcut {
         Ok(())
     }
     pub fn toggle(&mut self) {
-        let result = env::current_exe()
-            .map_err(|_| "无法读取程序路径")
-            .and_then(|exe| self.set(!self.enabled, &exe));
+        let result = self.target().and_then(|exe| {
+            if self.is_startup() && !self.enabled {
+                if self.read()?.is_some() {
+                    return Err(CONFLICT);
+                }
+                entry(self.kind, &exe)?;
+                let source = env::current_exe().map_err(|_| "无法读取程序路径")?;
+                install_tray(&source, &exe).map_err(|_| "无法复制到 ~/.local/bin/")?;
+            }
+            self.set(!self.enabled, &exe)
+        });
         self.refresh();
         if let Err(e) = result {
             self.notice = e;
@@ -178,14 +238,22 @@ fn toggle_private_startup() {
     let dir = env::temp_dir().join(format!("szu-startup-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let config = dir.join("szu-net/config.ini");
-    let mut s = Shortcut::startup(&config);
+    let mut s = Shortcut::startup_in(&config, Some(dir.clone()));
     assert!(!s.enabled);
     s.toggle();
     assert!(s.enabled);
     assert_eq!(s.notice, "");
-    assert!(Shortcut::startup(&config).enabled);
+    assert!(Shortcut::startup_in(&config, Some(dir.clone())).enabled);
+    let installed = dir.join(".local/bin/szu-net-tray");
+    assert!(installed.is_file());
+    assert_eq!(
+        s.read().unwrap().unwrap(),
+        entry(Kind::Startup, &installed).unwrap()
+    );
     s.toggle();
     assert!(!s.path.exists());
+    assert!(installed.is_file());
+    fs::remove_dir_all(dir.join(".local")).unwrap();
     let exe = Path::new("/tmp/SZU Net/100%/szu-net-tray");
     s.set(true, exe).unwrap();
     assert!(s
@@ -226,14 +294,14 @@ fn independent_menu_and_startup() {
     );
     assert_eq!(data_home(None, None), None);
     let path = data.join("applications/szu-net.desktop");
-    let mut menu = Shortcut::new(path.clone(), Kind::Menu);
-    let mut startup = Shortcut::startup(&dir.join("szu-net/config.ini"));
+    let mut menu = Shortcut::new(path.clone(), Kind::Menu, None);
+    let mut startup = Shortcut::startup_in(&dir.join("szu-net/config.ini"), Some(dir.clone()));
     assert!(!menu.enabled && !path.exists());
     startup.toggle();
     let original = fs::read(&startup.path).unwrap();
     menu.toggle();
     assert!(menu.enabled && menu.notice.is_empty());
-    assert!(Shortcut::new(path.clone(), Kind::Menu).enabled);
+    assert!(Shortcut::new(path.clone(), Kind::Menu, None).enabled);
     let data = fs::read_to_string(&path).unwrap();
     assert!(data.contains("Name[zh_CN]=深圳大学校园网"));
     assert!(data.contains("Categories=Network;"));

@@ -682,15 +682,22 @@ unsafe fn load_form() -> Result<(), &'static str> {
     }
     let mut adapters = vec![String::from("auto")];
     let mut labels = vec![String::from("自动选择（DHCP）")];
-    for n in network::list() {
-        if !adapters.contains(&n.id) {
-            labels.push(format!("{} · {}", alias(&n), n.ip));
-            adapters.push(n.id);
-        }
+    // Keep the first address per adapter, just like network::select.
+    let mut available = network::list();
+    available.sort_by(|a, b| a.id.cmp(&b.id));
+    available.dedup_by(|a, b| a.id == b.id);
+    let mut choices: Vec<_> = available
+        .into_iter()
+        .map(|n| (format!("{} · {}", alias(&n), n.ip), n.id))
+        .collect();
+    choices.sort();
+    for (label, id) in choices {
+        labels.push(label);
+        adapters.push(id);
     }
     for a in &f.adapters {
         if !adapters.contains(a) {
-            labels.push(format!("未连接 · {a}"));
+            labels.push(format!("{a}（未连接）"));
             adapters.push(a.clone());
         }
     }

@@ -159,7 +159,43 @@ fn input(ui: &mut Ui, name: &str, value: &mut String, secret: bool, hint: &str) 
         );
     });
 }
+fn adapter_options(mut nets: Vec<szu_net::network::Network>) -> Vec<(String, String)> {
+    // Match network::select: the first address for each interface wins.
+    nets.sort_by(|a, b| a.id.cmp(&b.id));
+    nets.dedup_by(|a, b| a.id == b.id);
+    let mut options = vec![("auto".into(), "自动选择".into())];
+    for n in nets {
+        if n.id != "auto" {
+            options.push((n.id.clone(), format!("{} · {}", n.id, n.ip)));
+        }
+    }
+    options
+}
+
+fn adapter(ui: &mut Ui, name: &str, value: &mut String, options: &[(String, String)]) {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [92., 30.],
+            Label::new(RichText::new(name).color(palette(ui.visuals().dark_mode).muted)),
+        );
+        let selected = options.iter().find(|(id, _)| id == value);
+        let label = selected.map_or_else(|| format!("{value}（未连接）"), |(_, text)| text.clone());
+        ui.spacing_mut().interact_size.y = 32.;
+        ComboBox::from_id_salt(name)
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                for (id, text) in options {
+                    ui.selectable_value(value, id.clone(), text);
+                }
+            });
+    });
+}
+
 pub struct Form {
+    adapters: Vec<(String, String)>,
+    refreshed: Option<std::time::Instant>,
     pub fields: Fields,
     device: usize,
     advanced: bool,
@@ -168,6 +204,8 @@ impl Form {
     pub fn new(d: &Document) -> Self {
         let f = &d.fields;
         Self {
+            adapters: Vec::new(),
+            refreshed: None,
             fields: f.clone(),
             device: DEVICES.iter().position(|(_, ua)| *ua == f.ua).unwrap_or(4),
             advanced: false,
@@ -220,8 +258,12 @@ impl Form {
             };
             ui.toggle_value(&mut self.advanced, caption);
             if self.advanced {
-                input(ui, "宿舍区网卡", &mut f.adapters[0], false, "auto");
-                input(ui, "教学区网卡", &mut f.adapters[1], false, "auto");
+                if self.refreshed.is_none_or(|t| t.elapsed().as_secs() >= 3) {
+                    self.adapters = adapter_options(szu_net::network::list());
+                    self.refreshed = Some(std::time::Instant::now());
+                }
+                adapter(ui, "宿舍区网卡", &mut f.adapters[0], &self.adapters);
+                adapter(ui, "教学区网卡", &mut f.adapters[1], &self.adapters);
                 let before = self.device;
                 ui.horizontal(|ui| {
                     ui.label("设备类型");
@@ -283,8 +325,10 @@ fn saved_secret_stays_out_of_the_form() {
     let mut form = Form::new(&doc);
     assert!(form.fields.passwords.iter().all(|p| p.is_empty()));
     assert_eq!(form.fields.names, ["shared-test", "shared-test"]);
+    form.fields.adapters = ["wlan0".into(), "auto".into()];
     form.fields.interval = "30".into();
     let doc = form.save(&doc, &path).unwrap();
+    assert_eq!(doc.fields.adapters, ["wlan0", "auto"]);
     assert!(config::load(&path, None, None)
         .unwrap()
         .iter()
@@ -293,4 +337,21 @@ fn saved_secret_stays_out_of_the_form() {
     assert!(form.save(&doc, &path).is_err());
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn adapter_choices_keep_first_address_and_auto() {
+    let net = |last| szu_net::network::Network {
+        id: "wlan0".into(),
+        ip: [172, 27, 15, last].into(),
+        gateway: [172, 27, 0, 1].into(),
+        index: 2,
+        auto_eligible: true,
+    };
+    let auto = ("auto".to_string(), "自动选择".to_string());
+    assert_eq!(adapter_options(vec![]), [auto.clone()]);
+    assert_eq!(
+        adapter_options(vec![net(56), net(57)]),
+        [auto, ("wlan0".into(), "wlan0 · 172.27.15.56".into())]
+    );
 }
